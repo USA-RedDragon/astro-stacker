@@ -456,16 +456,21 @@ func TestPublishMarksTonightDoneFromSubsTakenBeyondTheMeasurement(t *testing.T) 
 	}
 	d := night("2026-10-12")
 	stuck := []string{app.StackStatusLowScore, app.StackStatusCalibration, app.StackStatusNoMetadata, app.StackStatusRegistration, app.StackStatusFailed}
-	for i := range 4 + len(stuck) {
+	taken := func(i int) app.Frame {
 		at := d.Add(30 * time.Hour)
 		f := app.Frame{Key: fmt.Sprintf("taken-%d", i), ETag: "e", LastModified: at, Type: typeLight, Object: objComet, Filter: filterL, DateObs: &at, Night: &d}
 		if err := db.Create(&f).Error; err != nil {
 			t.Fatal(err)
 		}
-		if i >= 4 {
-			if err := db.Create(&app.StackFrame{FrameID: f.ID, Status: stuck[i-4]}).Error; err != nil {
-				t.Fatal(err)
-			}
+		return f
+	}
+	for i := range 4 {
+		taken(i)
+	}
+	for j, status := range stuck {
+		f := taken(4 + j)
+		if err := db.Create(&app.StackFrame{FrameID: f.ID, Status: status}).Error; err != nil {
+			t.Fatal(err)
 		}
 	}
 	key := Key{Object: objComet, Filter: filterL}

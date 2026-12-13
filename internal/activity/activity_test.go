@@ -171,7 +171,14 @@ func job(name string, labels map[string]string, owner string, active int, cond s
 	return j
 }
 
-const itemsKey = "items"
+func writeItems[T any](t *testing.T, w http.ResponseWriter, items []T) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(struct {
+		Items []T `json:"items"`
+	}{items}); err != nil {
+		t.Error(err)
+	}
+}
 
 func kubeServer(t *testing.T, jobs []activity.KubeJob, crons []activity.KubeCronJob, pods []activity.KubePod) *activity.Kube {
 	t.Helper()
@@ -182,11 +189,11 @@ func kubeServer(t *testing.T, jobs []activity.KubeJob, crons []activity.KubeCron
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/jobs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{itemsKey: jobs})
+			writeItems(t, w, jobs)
 		case strings.HasSuffix(r.URL.Path, "/cronjobs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{itemsKey: crons})
+			writeItems(t, w, crons)
 		case strings.HasSuffix(r.URL.Path, "/pods"):
-			_ = json.NewEncoder(w).Encode(map[string]any{itemsKey: pods})
+			writeItems(t, w, pods)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
