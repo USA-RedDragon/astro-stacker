@@ -152,7 +152,7 @@ internal/discoveries/null.go	106	91
 internal/discoveries/offsetguard.go	44	41
 internal/discoveries/progress.go	77	72
 internal/discoveries/refnights.go	208	193
-internal/discoveries/runner.go	765	591
+internal/discoveries/runner.go	765	590
 internal/discoveries/sensor.go	212	205
 internal/discoveries/shape.go	108	97
 internal/discoveries/smallbodies.go	175	161
@@ -196,7 +196,7 @@ internal/frameheader/header.go	115	109
 internal/frameheader/wcs.go	67	58
 internal/goalmeasure/gaia.go	82	51
 internal/goalmeasure/mirror.go	17	15
-internal/goalmeasure/runner.go	460	393
+internal/goalmeasure/runner.go	461	394
 internal/goalmeasure/xp.go	95	61
 internal/goals/backfill.go	32	25
 internal/goals/body.go	180	173
@@ -222,7 +222,7 @@ internal/horizonsurvey/camera.go	115	111
 internal/horizonsurvey/geom.go	63	63
 internal/horizonsurvey/manifest.go	46	34
 internal/horizonsurvey/night.go	288	285
-internal/horizonsurvey/nina.go	101	82
+internal/horizonsurvey/nina.go	101	81
 internal/horizonsurvey/phd2.go	152	113
 internal/horizonsurvey/plan.go	375	357
 internal/horizonsurvey/plot.go	107	12
