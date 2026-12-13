@@ -23,7 +23,7 @@ cmd/tnsmirror.go	28	4
 cmd/triggers.go	24	24
 cmd/variablecatalogs.go	5	4
 cmd/vet.go	134	5
-internal/activity/activity.go	140	111
+internal/activity/activity.go	140	109
 internal/activity/jobs.go	150	112
 internal/activity/kube.go	66	47
 internal/activity/report.go	91	76
