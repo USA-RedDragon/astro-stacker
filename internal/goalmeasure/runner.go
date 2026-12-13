@@ -445,7 +445,8 @@ func (r *Runner) loadGoals(ctx context.Context) (map[goals.Key]goals.Goal, map[s
 }
 
 // needsMeasurement reports whether a master is due: never measured, measured
-// by an older method or region, grown 20% in effective hours, or, while its
+// by an older method or region, short of subs before and enough now (even when
+// a rebuild left fewer effective hours), grown 20% in effective hours, or, while its
 // noise floor can't be measured yet, grown enough subs for another draw
 // level, so the floor and the plateau are measured as soon as there are
 // enough subs for them.
@@ -461,6 +462,8 @@ func needsMeasurement(s app.Stack, m *app.GoalMeasurement, regionHash string, ha
 		return true
 	case m.EffectiveHours <= 0:
 		return s.EffectiveSeconds > 0
+	case m.Error != nil && *m.Error == goals.ErrInsufficientData.Error() && capSubs(s.Subs, maxSubs) >= goals.MinSubs && capSubs(s.Subs, maxSubs) > m.Subs:
+		return true
 	case m.SkyRev < SkyRevision && m.ZeroPoint != nil && m.DepthSystem != goals.SystemXPAB && skybright.Broadband(s.Filter):
 		return true
 	case !goals.FloorMeasurable(m.Levels) && s.EffectiveSeconds > m.EffectiveHours*3600+1 &&

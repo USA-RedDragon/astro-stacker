@@ -415,6 +415,7 @@ func TestNeedsMeasurement(t *testing.T) {
 	t.Parallel()
 	s := app.Stack{EffectiveSeconds: 3600}
 	m := &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1}
+	insufficient := goals.ErrInsufficientData.Error()
 	cases := []struct {
 		name string
 		s    app.Stack
@@ -433,6 +434,10 @@ func TestNeedsMeasurement(t *testing.T) {
 		{"no mask, insufficient data", s, &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Error: new(string)}, "", false, false},
 		{"insufficient data, enough subs now", app.Stack{Subs: 8, EffectiveSeconds: 3700},
 			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 7, Error: new(string)}, "", false, true},
+		{"insufficient data, enough subs after a rebuild with fewer hours", app.Stack{Subs: 11, EffectiveSeconds: 108},
+			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 0.04, Subs: 6, Error: &insufficient}, "", false, true},
+		{"insufficient data, still short", app.Stack{Subs: 7, EffectiveSeconds: 108},
+			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 0.04, Subs: 6, Error: &insufficient}, "", false, false},
 		{"two draw levels, a third now", app.Stack{Subs: 18, EffectiveSeconds: 3700},
 			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 17, Levels: 2}, "", true, true},
 		{"two draw levels, still two", app.Stack{Subs: 17, EffectiveSeconds: 3700},
