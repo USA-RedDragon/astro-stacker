@@ -27,7 +27,9 @@ func TestLogsRangePagesWithoutLosingLinesThatShareATime(t *testing.T) {
 				vals = append(vals, [2]string{strconv.FormatInt(l.T.UnixNano(), 10), l.Text})
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{map[string]any{"values": vals}}}})
+		if err := json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"result": []any{map[string]any{"values": vals}}}}); err != nil {
+			t.Error(err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	got, err := Logs{URL: srv.URL}.Range(t.Context(), "{}", base, tie.Add(time.Hour))

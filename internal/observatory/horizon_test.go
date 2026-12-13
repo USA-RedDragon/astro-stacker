@@ -45,7 +45,9 @@ func horizonServer(t *testing.T, mode *atomic.Value) *httptest.Server {
 		m, _ := mode.Load().(string)
 		switch m {
 		case "custom":
-			_ = json.NewEncoder(w).Encode(map[string]any{"custom": true, "profile_id": profile1, "azimuth_step": 1, "altitudes": southHorizon()})
+			if err := json.NewEncoder(w).Encode(map[string]any{"custom": true, "profile_id": profile1, "azimuth_step": 1, "altitudes": southHorizon()}); err != nil {
+				t.Error(err)
+			}
 		case "none":
 			_, _ = w.Write([]byte(`{"custom":false,"profile_id":"prof-1"}`))
 		case "short":
