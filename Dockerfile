@@ -36,7 +36,7 @@ RUN make -j"$(nproc)" ARCH_FLAGS= SYSTEM_GSL=yes GSL_INC= GSL_LIB="-lgsl -lgslcb
 # which the pod mounts writable over a read-only root filesystem.
 FROM ghcr.io/usa-reddragon/siril:1.4.4@sha256:7863b17b64d8c0e300d9ee3bf6cd9160efbccfca8495bff3d585372ce3e9dbe4
 COPY --from=astrometry /out/runtime-deps /tmp/runtime-deps
-RUN apk upgrade --no-cache brotli-libs libcurl zlib && \
+RUN apk upgrade --no-cache brotli-libs glib libcurl zlib && \
     apk add --no-cache $(cat /tmp/runtime-deps) python3 py3-numpy py3-onnxruntime && rm /tmp/runtime-deps
 COPY --from=astrometry /out/usr/bin /usr/bin
 RUN solve-field --help > /dev/null && python3 -c "import numpy, onnxruntime"
