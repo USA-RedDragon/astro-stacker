@@ -9,6 +9,7 @@ import (
 
 	"github.com/USA-RedDragon/astro-stacker/internal/astrometry"
 	"github.com/USA-RedDragon/astro-stacker/internal/config"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals"
 	"github.com/USA-RedDragon/astro-stacker/internal/siril"
 	"github.com/USA-RedDragon/astro-stacker/internal/stacking"
 	"github.com/USA-RedDragon/astro-stacker/internal/store"
@@ -119,5 +120,12 @@ func newPipeline(cfg *config.Config, s3 *minio.Client, appStore, schedStore stor
 		// An extracted AppImage picks the binary from its first argument.
 		runner.Args = []string{"siril-cli"}
 	}
-	return stacking.NewPipeline(s3, cfg.S3.Bucket, cfg.S3.ProcessedBucket, appStore.DB(), schedStore.DB(), runner, cfg.Stacking.WorkDir, opts)
+	p := stacking.NewPipeline(s3, cfg.S3.Bucket, cfg.S3.ProcessedBucket, appStore.DB(), schedStore.DB(), runner, cfg.Stacking.WorkDir, opts)
+	if cfg.Goals.Enabled && cfg.Goals.Publish == goals.PublishOn {
+		// The standalone stack command also changes published masters. The
+		// daemon replaces this with its shared measurement/publication gate.
+		pub := &goals.Publisher{App: appStore.DB(), Sched: schedStore.DB(), Mode: cfg.Goals.Publish}
+		p.CommitMaster = pub.MasterChange
+	}
+	return p
 }

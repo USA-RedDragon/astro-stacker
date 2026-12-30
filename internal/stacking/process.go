@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,14 @@ func (p *Pipeline) stackBatch(ctx context.Context, object, filter string, batch 
 		return err
 	}
 
+	// Registering a replacement can overwrite a stored sub before its new
+	// master is committed. Fence that window, including same-count changes.
+	wasDirty := stack.GoalInputsDirty
+	if slices.ContainsFunc(registered, func(k string) bool { return k != "" }) {
+		if err := p.markGoalInputs(ctx, stack, true); err != nil {
+			return err
+		}
+	}
 	// Store the registered subs; they're the input for rebuilds and for
 	// integrating at the desk.
 	added, unregistered, err := p.storeRegistered(ctx, object, filter, cals, registered)
@@ -104,13 +113,18 @@ func (p *Pipeline) stackBatch(ctx context.Context, object, filter string, batch 
 		return err
 	}
 	if len(added) == 0 {
-		return nil
+		return p.markGoalInputs(ctx, stack, wasDirty)
 	}
 
+	return p.integrateBatch(ctx, stack, added, wasDirty, start)
+}
+
+func (p *Pipeline) integrateBatch(ctx context.Context, stack *app.Stack, added []addedSub, wasDirty bool, start time.Time) error {
+	object, filter := stack.Object, stack.Filter
 	newTotal := stack.Subs + len(added)
 	// A master holding subs calibrated again (a dark came for them) is
 	// rebuilt, so their old versions go.
-	rebuild := newTotal < WarmUpSubs || stack.RebuiltAtSubs < WarmUpSubs || newTotal >= 2*stack.RebuiltAtSubs || stack.NeedsRebuild
+	rebuild := newTotal < WarmUpSubs || stack.RebuiltAtSubs < WarmUpSubs || newTotal >= 2*stack.RebuiltAtSubs || stack.NeedsRebuild || wasDirty
 	// A sub of another gain goes on the master's with the scale its last
 	// rebuild measured; a gain it hasn't measured needs a rebuild.
 	gains := make([]*float64, len(added))
@@ -134,16 +148,27 @@ func (p *Pipeline) stackBatch(ctx context.Context, object, filter string, batch 
 		return err
 	}
 
+	if wasDirty {
+		// Inputs are durable. A prior interrupted publication is picked up
+		// by the retry worker with the latest full set, not rebuilt once per batch.
+		return nil
+	}
+	if !rebuild && acc.Subs == stack.Subs {
+		return p.markGoalInputs(ctx, stack, wasDirty)
+	}
 	if rebuild {
 		if acc, err = p.rebuild(ctx, stack); err != nil {
-			return fmt.Errorf("rebuild %s %s: %w", object, filter, err)
+			return &masterPublicationError{err: fmt.Errorf("rebuild %s %s: %w", object, filter, err)}
 		}
 		stack.RebuiltAtSubs = acc.Subs
 		stack.NeedsRebuild = false
 	}
 	p.progress(object, filter, StagePublishing, 0, 0)
 	if err := p.publish(ctx, stack, acc); err != nil {
-		return err
+		// The registered subs and added rows have already been recorded.
+		// Don't send them through runBatch's per-frame failure path; the
+		// persistent dirty stack will retry publication from those subs.
+		return &masterPublicationError{err: err}
 	}
 	slog.Info("Updated master", "object", object, "filter", filter, "added", len(added), "subs", acc.Subs,
 		"rebuilt", rebuild, "duration", time.Since(start).Round(time.Second))

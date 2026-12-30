@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -146,7 +147,7 @@ func TestLoadGoals(t *testing.T) {
 func appDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := openDB(t)
-	if err := db.AutoMigrate(&app.GoalMeasurement{}, &app.FrameTarget{}); err != nil {
+	if err := db.AutoMigrate(&app.Stack{}, &app.GoalMeasurement{}, &app.FrameTarget{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -178,9 +179,7 @@ func TestPublish(t *testing.T) {
 		{Object: objGarlic, Filter: "S-II", Subs: 6, Error: &errMsg, MeasuredAt: at},
 		{Object: objM31, Filter: "L", Subs: 100, SNR: 50, EffectiveHours: 10, GainPerHourPct: 4, MeasuredAt: at},
 	}
-	if err := db.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, ms...)
 
 	dry := &Publisher{App: db, Sched: sched, Mode: PublishDryRun}
 	sum, err := dry.Publish(ctx)
@@ -316,9 +315,7 @@ func TestPublishSignals(t *testing.T) {
 		{Object: objGarlic, Filter: filterHa, Subs: 64, SNR: 5, EffectiveHours: 8, GainPerHourPct: 5, MeasuredAt: now},
 		{Object: objGarlic, Filter: filterO3, Subs: 47, SNR: 4.4, EffectiveHours: 7.8, GainPerHourPct: 5.8, MeasuredAt: now},
 	}
-	if err := db.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, ms...)
 	scores := []float64{0.9, 0.8, 0.4, 0.75, 0.1}
 	for i, sc := range scores {
 		obs := now.Add(-time.Duration(i*20) * time.Minute)
@@ -411,18 +408,14 @@ func TestPublishLogsEachSkipOnce(t *testing.T) {
 
 	sched := schedDB(t, true)
 	p := &Publisher{App: db, Sched: sched, Mode: PublishOn, Log: log}
-	if err := db.Create(&app.GoalMeasurement{Object: objM31, Filter: "L", Subs: 100, SNR: 50, EffectiveHours: 10, MeasuredAt: time.Now()}).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, app.GoalMeasurement{Object: objM31, Filter: "L", Subs: 100, SNR: 50, EffectiveHours: 10, MeasuredAt: time.Now()})
 	publishSkip(ctx, t, p, SkipNoProgressYet)
 	publishSkip(ctx, t, p, SkipNoProgressYet)
 	if n := strings.Count(logs.String(), SkipNoProgressYet); n != 1 {
 		t.Fatalf("logged %q %d times:\n%s", SkipNoProgressYet, n, logs)
 	}
 
-	if err := db.Create(&app.GoalMeasurement{Object: objGarlic, Filter: filterHa, Subs: 64, SNR: 5, EffectiveHours: 8, GainPerHourPct: 5, MeasuredAt: time.Now()}).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, app.GoalMeasurement{Object: objGarlic, Filter: filterHa, Subs: 64, SNR: 5, EffectiveHours: 8, GainPerHourPct: 5, MeasuredAt: time.Now()})
 	if sum, err := p.Publish(ctx); err != nil || sum.Changed != 1 || sum.Skipped != "" {
 		t.Fatalf("publish %+v %v", sum, err)
 	}
@@ -449,9 +442,7 @@ func TestPublishSkipsNightQualityStampsInsideTheRefresh(t *testing.T) {
 		{Object: objGarlic, Filter: filterHa, Subs: 64, SNR: 5, EffectiveHours: 8, GainPerHourPct: 5, MeasuredAt: now},
 		{Object: objGarlic, Filter: filterO3, Subs: 47, SNR: 4.4, EffectiveHours: 7.8, GainPerHourPct: 5.8, MeasuredAt: now},
 	}
-	if err := db.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, ms...)
 	n := 0
 	addSub := func(score float64, at time.Time) {
 		n++

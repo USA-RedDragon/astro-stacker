@@ -9,6 +9,7 @@ import (
 	"github.com/USA-RedDragon/astro-stacker/internal/config"
 	"github.com/USA-RedDragon/astro-stacker/internal/goalmeasure"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	configulator "github.com/USA-RedDragon/configulator/v2"
 	"github.com/glebarez/sqlite"
@@ -62,10 +63,8 @@ func TestGoalOptionsPublishFromEnv(t *testing.T) {
 	if err := db.AutoMigrate(&app.GoalMeasurement{}, &app.FrameTarget{}, &app.Stack{}, &app.StackFrame{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&app.GoalMeasurement{Object: "Garlic Nebula", Filter: "H-a", Subs: 64, SNR: 5, EffectiveHours: 8,
-		GainPerHourPct: 5, MeasuredAt: time.Now().UTC()}).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, app.GoalMeasurement{Object: "Garlic Nebula", Filter: "H-a", Subs: 64, SNR: 5, EffectiveHours: 8,
+		GainPerHourPct: 5, MeasuredAt: time.Now().UTC()})
 	if err := db.Create(&app.FrameTarget{FrameID: 1, Object: "Garlic Nebula", TargetGUID: "g-garlic", Method: "header"}).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -700,7 +700,7 @@ func (s *Service) photometry(ctx context.Context, filter string) Photometry {
 		Filter    string
 		ZeroPoint float64
 	}
-	if err := s.App.WithContext(ctx).Model(&app.GoalMeasurement{}).Select("filter, zero_point").
+	if err := goals.CurrentMeasurements(s.App.WithContext(ctx)).Select("filter, zero_point").
 		Where("zero_point IS NOT NULL AND depth_system = ? AND zero_point_stars >= ?", goals.SystemGaiaG, goals.MinZeroPointStars).
 		Scan(&zps).Error; err != nil {
 		return p

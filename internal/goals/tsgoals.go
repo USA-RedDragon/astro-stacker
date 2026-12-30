@@ -344,6 +344,11 @@ func sameFloat(a, b *float64) bool {
 	return math.Abs(*a-*b) <= 1e-9*math.Max(1, math.Max(math.Abs(*a), math.Abs(*b)))
 }
 
+func sameMeasuredAt(a, b *time.Time) bool {
+	// SQL stores may retain only millisecond precision.
+	return (a == nil && b == nil) || (a != nil && b != nil && a.UnixMilli() == b.UnixMilli())
+}
+
 func sameInt(a, b *int) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
@@ -376,6 +381,7 @@ func (r progressRow) same(o progressRow, signals, readiness, pass bool) bool {
 		return false
 	}
 	return r.Kind == o.Kind && r.Plateau == o.Plateau && r.LowConfidence == o.LowConfidence && r.Done == o.Done &&
+		sameMeasuredAt(r.MeasuredAt, o.MeasuredAt) &&
 		sameFloat(r.GoalValue, o.GoalValue) && sameFloat(r.AchievedValue, o.AchievedValue) && sameFloat(r.Progress, o.Progress) &&
 		sameFloat(r.SNR, o.SNR) && sameFloat(r.Depth, o.Depth) && sameFloat(r.EffectiveHours, o.EffectiveHours) &&
 		sameFloat(r.HoursNeeded, o.HoursNeeded) && sameFloat(r.GainPerHourPct, o.GainPerHourPct)
@@ -395,12 +401,14 @@ type Publisher struct {
 	// MinScore is the stacker's score cut, a fraction of the target's best score; 0 publishes no score cut.
 	MinScore float64
 
-	mu      sync.Mutex
-	outcome string
-	lon     *float64
-	known   *sky.Site
-	pass    *PassInputs
-	passAt  time.Time
+	commitOnce sync.Once
+	commitGate chan struct{}
+	mu         sync.Mutex
+	outcome    string
+	lon        *float64
+	known      *sky.Site
+	pass       *PassInputs
+	passAt     time.Time
 }
 
 func (p *Publisher) now() time.Time {
@@ -488,6 +496,8 @@ func (p *Publisher) skip(sum PublishSummary, reason string, warn bool, msg strin
 }
 
 func (p *Publisher) Publish(ctx context.Context) (PublishSummary, error) {
+	ctx, cancel := context.WithTimeout(ctx, progressPublishTimeout)
+	defer cancel()
 	var sum PublishSummary
 	if p.Mode != PublishOn && p.Mode != PublishDryRun {
 		return p.skip(sum, SkipOff, false, "Goal progress is not published"), nil
@@ -526,18 +536,6 @@ func (p *Publisher) Publish(ctx context.Context) (PublishSummary, error) {
 	if err != nil {
 		return sum, err
 	}
-	want, err := p.progressRows(ctx, byGUID, tm, filters, withReadiness)
-	if err != nil {
-		return sum, err
-	}
-	if len(want) == 0 {
-		return p.skip(sum, SkipNoProgressYet, false, "No goal progress to publish",
-			"goal_rows", len(rows), "goal_targets", len(byGUID), "readiness_columns", withReadiness), nil
-	}
-	have, err := p.existing(ctx)
-	if err != nil {
-		return sum, err
-	}
 	withSignals, err := HasSignalColumns(ctx, p.Sched)
 	if err != nil {
 		return sum, err
@@ -550,7 +548,28 @@ func (p *Publisher) Publish(ctx context.Context) (PublishSummary, error) {
 	if withPass {
 		site = p.site(ctx)
 	}
+	unlock, err := p.lockCommit(ctx)
+	if err != nil {
+		return sum, err
+	}
+	defer unlock()
+	// Read readiness counts and previous scheduler rows inside the same gate
+	// as the write. A waiting row (even one with no measurement) must not
+	// reintroduce a sub count cleared by a concurrent master change.
+	have, want, err := p.buildProgressRows(ctx, byGUID, tm, filters, withReadiness)
+	if err != nil {
+		return sum, err
+	}
+	if len(want) == 0 {
+		return p.skip(sum, SkipNoProgressYet, false, "No goal progress to publish",
+			"goal_rows", len(rows), "goal_targets", len(byGUID), "readiness_columns", withReadiness), nil
+	}
+	current, err := p.currentMasters(ctx, want)
+	if err != nil {
+		return sum, err
+	}
 	for _, w := range want {
+		w = w.revalidate(current, withReadiness)
 		sum.Rows++
 		if withSignals {
 			sig.apply(&w.row)
@@ -614,9 +633,10 @@ func (p *Publisher) signalsAndPass(ctx context.Context, withSignals bool) (Signa
 type progressKey struct{ guid, filter string }
 
 type wantedProgress struct {
-	row  progressRow
-	prog Progress
-	body bool
+	row    progressRow
+	prog   Progress
+	body   bool
+	master *app.GoalMeasurement
 }
 
 func goalsByTarget(rows []goalRow, tm targetMap) map[string]map[string]goalRow {
@@ -636,7 +656,16 @@ func goalsByTarget(rows []goalRow, tm targetMap) map[string]map[string]goalRow {
 	return out
 }
 
-func (p *Publisher) progressRows(ctx context.Context, byGUID map[string]map[string]goalRow, tm targetMap, filters map[Key]string, readiness bool) ([]wantedProgress, error) {
+func (p *Publisher) buildProgressRows(ctx context.Context, byGUID map[string]map[string]goalRow, tm targetMap, filters map[Key]string, readiness bool) (map[progressKey]progressRow, []wantedProgress, error) {
+	have, err := p.existing(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	want, err := p.progressRows(ctx, byGUID, tm, filters, have, readiness)
+	return have, want, err
+}
+
+func (p *Publisher) progressRows(ctx context.Context, byGUID map[string]map[string]goalRow, tm targetMap, filters map[Key]string, have map[progressKey]progressRow, readiness bool) ([]wantedProgress, error) {
 	guids := make([]string, 0, len(byGUID))
 	var objects []string
 	for g := range byGUID {
@@ -646,14 +675,23 @@ func (p *Publisher) progressRows(ctx context.Context, byGUID map[string]map[stri
 	sort.Strings(guids)
 	var ms []app.GoalMeasurement
 	if len(objects) > 0 {
-		if err := p.App.WithContext(ctx).Where("object IN ?", objects).Order("object, filter").Find(&ms).Error; err != nil {
+		if err := CurrentMeasurements(p.App.WithContext(ctx)).Where("object IN ?", objects).Order("object, filter").Find(&ms).Error; err != nil {
 			return nil, fmt.Errorf("load goal measurements: %w", err)
 		}
 	}
 	subs := map[Key]int{}
-	if readiness {
+	past := make(map[Key]bool)
+	if readiness && len(objects) != 0 {
+		var prior []Key
+		if err := p.App.WithContext(ctx).Model(&app.GoalMeasurement{}).Select("object", "filter").
+			Where("object IN ? AND (error IS NULL OR was_measured = ?)", objects, true).Find(&prior).Error; err != nil {
+			return nil, fmt.Errorf("load previous measurements: %w", err)
+		}
+		for _, k := range prior {
+			past[k] = true
+		}
 		var err error
-		if subs, err = MeasurableSubs(ctx, p.App); err != nil {
+		if subs, err = publishedSubs(ctx, p.App, objects); err != nil {
 			return nil, err
 		}
 	}
@@ -701,28 +739,62 @@ func (p *Publisher) progressRows(ctx context.Context, byGUID map[string]map[stri
 			prog := Evaluate(m, g)
 			row := toRow(guid, tsFilter, prog, m.Depth)
 			if readiness {
-				row.setReadiness(Ready(&m, &prog, stackSubs(subs, objs, f)))
+				row.setReadiness(Ready(&m, &prog, m.SubsTotal))
 			}
-			out = append(out, wantedProgress{row: row, prog: prog})
+			out = append(out, wantedProgress{row: row, prog: prog, master: &m})
 		}
-		if !readiness {
-			continue
-		}
-		for _, f := range sortedKeys(byGUID[guid]) {
-			if _, ok := measured[f]; ok {
-				continue
-			}
-			r := byGUID[guid][f]
-			var mp *app.GoalMeasurement
-			if fm, ok := failed[f]; ok {
-				mp = &fm
-			}
-			row, prog := waitingRow(guid, r, f, mp)
-			row.setReadiness(Ready(mp, nil, stackSubs(subs, objs, f)))
-			out = append(out, wantedProgress{row: row, prog: prog})
-		}
+		out = append(out, waitingRows(guid, objs, byGUID[guid], measured, failed, have, subs, past, readiness)...)
 	}
 	return out, nil
+}
+
+func waitingRows(guid string, objects []string, targetGoals map[string]goalRow, measured, failed map[string]app.GoalMeasurement,
+	have map[progressKey]progressRow, subs map[Key]int, past map[Key]bool, readiness bool,
+) []wantedProgress {
+	waiting := make(map[string]goalRow)
+	for f, g := range targetGoals {
+		if _, ok := measured[f]; ok {
+			continue
+		}
+		if _, published := have[progressKey{guid, g.Filter}]; readiness || published {
+			waiting[g.Filter] = g
+		}
+	}
+	// Clear rows previously published for default-goal filters too. Older
+	// schemas don't carry readiness, but their measured fields must be cleared.
+	for k := range have {
+		if k.guid != guid {
+			continue
+		}
+		f := frameheader.NormalizeFilter(k.filter)
+		if _, current := measured[f]; current {
+			continue
+		}
+		if _, exists := waiting[k.filter]; !exists {
+			waiting[k.filter] = targetGoals[f]
+			g := waiting[k.filter]
+			g.Filter = k.filter
+			waiting[k.filter] = g
+		}
+	}
+	out := make([]wantedProgress, 0, len(waiting))
+	for _, raw := range sortedKeys(waiting) {
+		f := frameheader.NormalizeFilter(raw)
+		var mp *app.GoalMeasurement
+		if fm, ok := failed[f]; ok {
+			mp = &fm
+		}
+		row, prog := waitingRow(guid, waiting[raw], f, mp)
+		if readiness {
+			n := stackSubs(subs, objects, f)
+			row.setReadiness(Ready(mp, nil, n))
+			if mp == nil && n >= MinSubs && slices.ContainsFunc(objects, func(o string) bool { return past[Key{o, f}] }) {
+				row.awaitMeasurement(&n)
+			}
+		}
+		out = append(out, wantedProgress{row: row, prog: prog, master: mp})
+	}
+	return out
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -772,12 +844,8 @@ func (p *Publisher) existing(ctx context.Context) (map[progressKey]progressRow, 
 }
 
 func (p *Publisher) upsert(ctx context.Context, r progressRow, signals, readiness, pass bool) error {
-	values := map[string]any{
-		"kind": r.Kind, "goal_value": r.GoalValue, "achieved_value": r.AchievedValue, "progress": r.Progress,
-		"snr": r.SNR, "depth": r.Depth, "effective_hours": r.EffectiveHours, "hours_needed": r.HoursNeeded,
-		"gain_per_hour_pct": r.GainPerHourPct, "plateau": r.Plateau, "low_confidence": r.LowConfidence,
-		"done": r.Done, "measured_at": r.MeasuredAt,
-	}
+	values := r.measurementFields()
+	values["kind"], values["goal_value"] = r.Kind, r.GoalValue
 	if signals {
 		values[ColumnNightQuality] = r.NightQuality
 		values[ColumnNightQualityAt] = r.NightQualityAt

@@ -12,12 +12,14 @@ import (
 
 	"github.com/USA-RedDragon/astro-stacker/internal/config"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/server/middleware"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-func goalMaskEngine(t *testing.T) *gin.Engine {
+func goalMaskEngine(t *testing.T) (*gin.Engine, *gorm.DB) {
 	t.Helper()
 	appStore := memStore(t)
 	if err := appStore.DB().AutoMigrate(&app.GoalMask{}, &app.GoalMeasurement{}, &app.Stack{}); err != nil {
@@ -29,14 +31,10 @@ func goalMaskEngine(t *testing.T) *gin.Engine {
 		}
 	}
 	failed := "too few registered subs"
-	for _, m := range []app.GoalMeasurement{
+	goalstest.Measurements(t, appStore.DB(), []app.GoalMeasurement{
 		{Object: objectVeil, Filter: filterSII, MeasuredAt: time.Date(2026, 10, 8, 3, 0, 0, 0, time.UTC)},
 		{Object: objectVeil, Filter: filterLuminance, Error: &failed},
-	} {
-		if err := appStore.DB().Create(&m).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
+	}...)
 	bits := []uint8{
 		0, goals.MaskCovered, goals.MaskCovered | goals.MaskBand,
 		goals.MaskCovered | goals.MaskStar, goals.MaskCovered | goals.MaskSky, goals.MaskCovered | goals.MaskBand,
@@ -46,7 +44,8 @@ func goalMaskEngine(t *testing.T) *gin.Engine {
 		t.Fatal(err)
 	}
 	lo, hi := 1.5, 3.0
-	gm := app.GoalMask{Object: objectVeil, Filter: filterHa, Width: 3, Height: 2, Bin: goals.NoiseBin, FrameWidth: 13, FrameHeight: 9,
+	st := goalstest.Master(t, appStore.DB(), objectVeil, filterHa, 40)
+	gm := app.GoalMask{Object: objectVeil, Filter: filterHa, StackID: st.ID, MasterRevision: st.MasterRevision, Width: 3, Height: 2, Bin: goals.NoiseBin, FrameWidth: 13, FrameHeight: 9,
 		Source: goals.NoiseMaskFaint, NoiseMask: goals.NoiseMaskFaint, Sky: 0.5, BandLo: &lo, BandHi: &hi,
 		Covered: 5, Band: 2, Stars: 1, SkyPixels: 1, Subs: 40, Data: data, MeasuredAt: time.Date(2026, 10, 9, 3, 0, 0, 0, time.UTC)}
 	if err := appStore.DB().Create(&gm).Error; err != nil {
@@ -55,7 +54,7 @@ func goalMaskEngine(t *testing.T) *gin.Engine {
 	r := gin.New()
 	r.Use(middleware.Inject(&middleware.DepInjection{Config: &config.Config{Goals: config.Goals{Enabled: true}}, AppStore: appStore, SchedulerDBStore: memStore(t)}))
 	applyPlanningRoutes(r.Group("/api/v1"), nil, nil, nil)
-	return r
+	return r, appStore.DB()
 }
 
 func serve(r *gin.Engine, path string, header ...string) *httptest.ResponseRecorder {
@@ -70,7 +69,7 @@ func serve(r *gin.Engine, path string, header ...string) *httptest.ResponseRecor
 
 func TestGoalMaskInfoRoute(t *testing.T) {
 	t.Parallel()
-	r := goalMaskEngine(t)
+	r, _ := goalMaskEngine(t)
 	w := serve(r, "/api/v1/goals/mask/info?object=Veil&filter=H-a")
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
@@ -110,7 +109,7 @@ func TestGoalMaskInfoRoute(t *testing.T) {
 
 func TestGoalMaskRoute(t *testing.T) {
 	t.Parallel()
-	r := goalMaskEngine(t)
+	r, _ := goalMaskEngine(t)
 	for layer, want := range map[string][]bool{
 		"band":  {false, false, true, false, false, true},
 		"stars": {false, false, false, true, false, false},
@@ -142,6 +141,23 @@ func TestGoalMaskRoute(t *testing.T) {
 	}
 	if w := serve(r, "/api/v1/goals/mask?object=M31&filter=H-a"); w.Code != http.StatusNotFound {
 		t.Errorf("unmeasured: %d", w.Code)
+	}
+}
+
+func TestGoalMaskDoesNotRevalidatePreviousMaster(t *testing.T) {
+	t.Parallel()
+	r, db := goalMaskEngine(t)
+	const url = "/api/v1/goals/mask?object=Veil&filter=H-a&layer=band"
+	old := serve(r, url)
+	if old.Code != http.StatusOK || old.Header().Get("ETag") == "" {
+		t.Fatalf("initial mask: %d %s", old.Code, old.Body)
+	}
+	if err := db.Model(&app.Stack{}).Where("object = ? AND filter = ?", objectVeil, filterHa).
+		UpdateColumn("master_revision", "replacement").Error; err != nil {
+		t.Fatal(err)
+	}
+	if gone := serve(r, url, "If-None-Match", old.Header().Get("ETag")); gone.Code != http.StatusNotFound {
+		t.Errorf("previous mask returned or revalidated: %d", gone.Code)
 	}
 }
 

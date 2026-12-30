@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/USA-RedDragon/astro-stacker/internal/events"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/tables"
 	"gorm.io/gorm"
@@ -192,7 +193,24 @@ func (p *Pipeline) restack(ctx context.Context, object string, reset *app.Refere
 			return err
 		}
 	}
-	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := p.commitMaster(ctx, object, "", func() error {
+		return p.deleteMasterRows(ctx, object, reset)
+	})
+	if err != nil {
+		return &masterResetError{err: err}
+	}
+	p.removeOldLayout(ctx, object, oldKeys)
+	h := sha256.Sum256([]byte(object))
+	_ = os.Remove(filepath.Join(p.workDir, "references", hex.EncodeToString(h[:8])+".fit"))
+	for _, n := range nightRefs {
+		_ = os.Remove(p.nightReferenceFile(object, nightKey(&n)))
+	}
+	p.Events.Publish(events.Event{Type: events.TypeMaster, Object: object})
+	return nil
+}
+
+func (p *Pipeline) deleteMasterRows(ctx context.Context, object string, reset *app.ReferenceReset) error {
+	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("frame_id IN (?)", tx.Model(&app.Frame{}).Select("id").Where("object = ?", object)).
 			Delete(&app.StackFrame{}).Error; err != nil {
 			return err
@@ -215,14 +233,4 @@ func (p *Pipeline) restack(ctx context.Context, object string, reset *app.Refere
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	p.removeOldLayout(ctx, object, oldKeys)
-	h := sha256.Sum256([]byte(object))
-	_ = os.Remove(filepath.Join(p.workDir, "references", hex.EncodeToString(h[:8])+".fit"))
-	for _, n := range nightRefs {
-		_ = os.Remove(p.nightReferenceFile(object, nightKey(&n)))
-	}
-	return nil
 }

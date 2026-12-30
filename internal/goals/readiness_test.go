@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"gorm.io/gorm"
 )
@@ -123,11 +124,9 @@ func TestPublishReadiness(t *testing.T) {
 		{Object: objGarlic, Filter: filterHa, Subs: 6, Error: &insufficient, MeasuredAt: at},
 		{Object: objM31, Filter: "L", Subs: 40, SNR: 12, EffectiveHours: 3, GainPerHourPct: 9, MeasuredAt: at},
 	}
-	if err := db.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
 	addStack(t, db, objGarlic, filterHa, 7, 2)
 	addStack(t, db, objM31, "L", 40, 0)
+	goalstest.Measurements(t, db, ms...)
 
 	p := &Publisher{App: db, Sched: sched, Mode: PublishOn}
 	if sum, err := p.Publish(ctx); err != nil || sum.Rows != 3 || sum.Changed != 3 {
@@ -142,11 +141,17 @@ func TestPublishReadiness(t *testing.T) {
 	if err := db.Create(&app.StackFrame{FrameID: 99999, StackID: &sid, Status: app.StackStatusAdded, Weight: 1, Exposure: 300, RegisteredKey: &ref}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if sum, err := p.Publish(ctx); err != nil || sum.Changed != 1 {
-		t.Fatalf("one more sub %+v %v", sum, err)
+	if sum, err := p.Publish(ctx); err != nil || sum.Changed != 0 {
+		t.Fatalf("a sub not yet published must not change progress: %+v %v", sum, err)
 	}
-	if ha := readRows(t, sched)[guidGar+"/"+tsHa]; *ha.StackSubs != MinSubs {
-		t.Errorf("H-a after one more sub %+v", ha)
+	if err := db.Model(&app.Stack{}).Where("id = ?", sid).UpdateColumns(map[string]any{"subs": MinSubs, "master_revision": "updated"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := p.Publish(ctx); err != nil || sum.Changed != 1 {
+		t.Fatalf("one more published sub: %+v %v", sum, err)
+	}
+	if ha := readRows(t, sched)[guidGar+"/"+tsHa]; *ha.StackSubs != MinSubs || ha.MinSubs == nil || *ha.MinSubs != MinSubs || ha.MeasuredAt != nil {
+		t.Errorf("H-a after one more published sub %+v", ha)
 	}
 }
 

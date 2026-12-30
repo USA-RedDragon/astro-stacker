@@ -241,7 +241,7 @@ func (s *Service) measuredKeys(ctx context.Context) (map[goals.Key]bool, map[goa
 		Filter string
 		Failed bool
 	}
-	if err := s.AppDB.WithContext(ctx).Table("goal_measurements").Select("object, filter, error IS NOT NULL AS failed").Scan(&rows).Error; err != nil {
+	if err := goals.CurrentMeasurements(s.AppDB.WithContext(ctx)).Select("object, filter, error IS NOT NULL AS failed").Scan(&rows).Error; err != nil {
 		return nil, nil, fmt.Errorf("load goal measurements: %w", err)
 	}
 	for _, r := range rows {

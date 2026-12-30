@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"log/slog"
@@ -41,6 +42,7 @@ func stackPrefix(s *app.Stack) string {
 // saveStack saves a master's row but its needs_rebuild, which sweeps mark
 // while it is stacked and only rebuild clears.
 func (p *Pipeline) saveStack(ctx context.Context, stack *app.Stack) error {
+	stack.MasterRevision, stack.GoalInputsDirty = rand.Text(), false
 	return p.db.WithContext(ctx).Omit("needs_rebuild").Save(stack).Error
 }
 
@@ -51,11 +53,15 @@ func (p *Pipeline) publish(ctx context.Context, stack *app.Stack, acc *Accumulat
 		Exposure  float64
 		Effective float64
 		Longest   float64
+		Subs      int
 	}
 	if err := p.db.WithContext(ctx).Model(&app.StackFrame{}).
-		Select("COALESCE(SUM(exposure),0) as exposure, COALESCE(SUM(score*exposure),0) as effective, COALESCE(MAX(exposure),0) as longest").
+		Select("COALESCE(SUM(exposure),0) as exposure, COALESCE(SUM(score*exposure),0) as effective, COALESCE(MAX(exposure),0) as longest, COUNT(*) AS subs").
 		Where("stack_id = ? AND status = ?", stack.ID, app.StackStatusAdded).Scan(&totals).Error; err != nil {
 		return err
+	}
+	if totals.Subs != acc.Subs {
+		return fmt.Errorf("master had %d stacked subs but now has %d input records", acc.Subs, totals.Subs)
 	}
 	stack.Width, stack.Height = acc.W, acc.H
 	stack.Subs = acc.Subs
@@ -126,6 +132,45 @@ func (p *Pipeline) publish(ctx context.Context, stack *app.Stack, acc *Accumulat
 	}
 
 	moved := stack.MasterKey
+	if err := p.commitMaster(ctx, stack.Object, stack.Filter, func() error {
+		return p.writeMaster(ctx, stack, prefix, masterFile, xisfFile, stateFile, jpg, linear)
+	}); err != nil {
+		return err
+	}
+	p.removeMoved(ctx, moved, prefix, "master.fit", "master.xisf", "state.fit", "preview.jpg", "linear.bin")
+	metrics.MastersUpdated.Inc()
+	p.Events.Publish(events.Event{Type: events.TypeMaster, Object: stack.Object, Filter: stack.Filter})
+	p.refreshCover(ctx, stack.Object)
+	return nil
+}
+
+func (p *Pipeline) markGoalInputs(ctx context.Context, stack *app.Stack, dirty bool) error {
+	if stack.GoalInputsDirty == dirty {
+		return nil
+	}
+	if err := p.db.WithContext(ctx).Model(&app.Stack{}).Where("id = ?", stack.ID).UpdateColumn("goal_inputs_dirty", dirty).Error; err != nil {
+		return err
+	}
+	stack.GoalInputsDirty = dirty
+	p.goalInputsChanged(stack)
+	return nil
+}
+
+func (p *Pipeline) goalInputsChanged(stack *app.Stack) {
+	p.Events.Publish(events.Event{Type: events.TypeMasterInputs, Object: stack.Object, Filter: stack.Filter})
+}
+
+func (p *Pipeline) commitMaster(ctx context.Context, object, filter string, commit func() error) error {
+	if p.CommitMaster != nil {
+		return p.CommitMaster(ctx, object, filter, commit)
+	}
+	return commit()
+}
+
+func (p *Pipeline) writeMaster(ctx context.Context, stack *app.Stack, prefix, masterFile, xisfFile, stateFile string, jpg, linear []byte) error {
+	if err := p.markGoalInputs(ctx, stack, true); err != nil {
+		return err
+	}
 	keys := map[string]*string{}
 	for name, up := range map[string]func(key string) error{
 		"master.fit":  func(k string) error { return p.upload(ctx, masterFile, k, "application/fits") },
@@ -147,14 +192,7 @@ func (p *Pipeline) publish(ctx context.Context, stack *app.Stack, acc *Accumulat
 	stack.MasterKey, stack.StateKey, stack.XISFKey = keys["master.fit"], keys["state.fit"], keys["master.xisf"]
 	stack.PreviewKey, stack.LinearKey = keys["preview.jpg"], keys["linear.bin"]
 	stack.UpdatedAt = time.Now()
-	if err := p.saveStack(ctx, stack); err != nil {
-		return err
-	}
-	p.removeMoved(ctx, moved, prefix, "master.fit", "master.xisf", "state.fit", "preview.jpg", "linear.bin")
-	metrics.MastersUpdated.Inc()
-	p.refreshCover(ctx, stack.Object)
-	p.Events.Publish(events.Event{Type: events.TypeMaster, Object: stack.Object, Filter: stack.Filter})
-	return nil
+	return p.saveStack(ctx, stack)
 }
 
 // removeMoved deletes the files a master kept beside oldKey once its keys

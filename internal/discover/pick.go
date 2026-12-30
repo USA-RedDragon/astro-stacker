@@ -1045,7 +1045,7 @@ func (s *Service) Pick(ctx context.Context, id string, plans *planning.Snapshot,
 		return out, err
 	}
 	if hasMs {
-		if err := s.AppDB.WithContext(ctx).Model(&app.GoalMeasurement{}).
+		if err := goals.CurrentMeasurements(s.AppDB.WithContext(ctx)).
 			Select("object, filter, snr, effective_hours, depth, depth_system, pixel_scale, low_confidence").
 			Where("error IS NULL").Find(&ms).Error; err != nil {
 			return out, fmt.Errorf("load goal measurements: %w", err)

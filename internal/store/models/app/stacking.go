@@ -142,6 +142,13 @@ type Stack struct {
 	// MasterVersion is how the master file was written (see
 	// stacking.MasterVersion).
 	MasterVersion int
+	// MasterRevision changes when a master is published, independently of
+	// UpdatedAt (which also changes on preview-only edits). Existing masters
+	// start with a legacy revision scoped to their Stack ID.
+	MasterRevision string `gorm:"size:32;default:legacy"`
+	// GoalInputsDirty fences off incomplete material updates, including after
+	// a failure or restart. Publishing a new master clears it in the same write.
+	GoalInputsDirty bool `gorm:"default:false"`
 	// RejectMethod is the pixel rejection its state was last rebuilt with
 	// (see stacking.rejectMethod).
 	RejectMethod int

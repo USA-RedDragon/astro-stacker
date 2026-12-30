@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"github.com/USA-RedDragon/astro-stacker/internal/tslink"
 	"github.com/glebarez/sqlite"
@@ -54,7 +55,7 @@ func testDBs(t *testing.T) (*gorm.DB, *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := appDB.AutoMigrate(&app.GoalMeasurement{}); err != nil {
+	if err := appDB.AutoMigrate(&app.Stack{}, &app.GoalMeasurement{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -64,9 +65,7 @@ func testDBs(t *testing.T) (*gorm.DB, *gorm.DB) {
 		{Object: garlicNebula, Filter: filterHa, Subs: 64, SNR: 11, EffectiveHours: 10.7, GainPerHourPct: 4, MeasuredAt: now},
 		{Object: garlicNebula, Filter: filterO3, Subs: 47, SNR: 4.4, EffectiveHours: 7.8, GainPerHourPct: 5.8, MeasuredAt: now},
 	}
-	if err := appDB.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, appDB, ms...)
 	return sched, appDB
 }
 
@@ -253,6 +252,10 @@ func TestGoalDrivenPlansIgnoreDesired(t *testing.T) {
 			if err := appDB.Create(&app.StackFrame{FrameID: int(c) + 1, StackID: &st.ID, Status: app.StackStatusAdded, Weight: 1, Exposure: 600, RegisteredKey: &key}).Error; err != nil {
 				t.Fatal(err)
 			}
+		}
+		st.Subs += n
+		if err := appDB.Model(&st).UpdateColumn("subs", st.Subs).Error; err != nil {
+			t.Fatal(err)
 		}
 	}
 	addSubs(goals.MinSubs - 1)

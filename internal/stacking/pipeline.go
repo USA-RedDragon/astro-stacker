@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -180,6 +181,9 @@ type Pipeline struct {
 
 	// Events, if set, hears about updated masters and what workers do.
 	Events *events.Broker
+	// CommitMaster, if set, withdraws exported goal progress before a master
+	// is replaced or removed. Set it before Run starts.
+	CommitMaster func(ctx context.Context, object, filter string, commit func() error) error
 	// DustTask, if set, hears the dust checks' progress.
 	DustTask *activity.Task
 	// Wake, if set, ends idle workers' wait early, as when new lights are
@@ -393,6 +397,7 @@ func (p *Pipeline) Run(ctx context.Context, interval time.Duration) {
 			}
 		}
 	})
+	wg.Go(func() { p.runPendingMasters(ctx) })
 	wg.Go(func() { p.runRegisteredGC(ctx) })
 	wg.Go(func() { p.runFileCacheTrim(ctx) })
 	if p.opts.DustCheck {
@@ -695,10 +700,39 @@ func (p *Pipeline) runBatch(ctx context.Context, first *app.Frame, batch []candi
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	var reset *masterResetError
+	if errors.As(err, &reset) {
+		// A withdrawn reset can be retried without changing the status or
+		// retry budget of any old or newly arriving light.
+		return err
+	}
+	var pending *masterPublicationError
+	if errors.As(err, &pending) {
+		metrics.Batches.WithLabelValues("publication_pending").Inc()
+		slog.Warn("Registered subs saved; master publication will retry", "object", first.Object, "filter", first.Filter, "error", pending.err)
+		return nil
+	}
 	metrics.Batches.WithLabelValues("failed").Inc()
 	slog.Error("Stacking batch failed", "object", first.Object, "filter", first.Filter, "subs", len(batch), "error", err)
-	msg := err.Error()
+	return p.recordBatchFailure(ctx, batch, err)
+}
+
+func (p *Pipeline) recordBatchFailure(ctx context.Context, batch []candidate, cause error) error {
+	ids := make([]int, 0, len(batch))
 	for _, c := range batch {
+		ids = append(ids, c.frame.ID)
+	}
+	var durable []int
+	if err := p.db.WithContext(ctx).Model(&app.StackFrame{}).
+		Where("frame_id IN ? AND status IN ? AND registered_key IS NOT NULL", ids, []string{app.StackStatusAdded, app.StackStatusNight, app.StackStatusRecalibrate}).
+		Pluck("frame_id", &durable).Error; err != nil {
+		return err
+	}
+	msg := cause.Error()
+	for _, c := range batch {
+		if slices.Contains(durable, c.frame.ID) {
+			continue
+		}
 		if err := p.record(ctx, app.StackFrame{FrameID: c.frame.ID, Status: app.StackStatusFailed,
 			Score: c.score.Score, Exposure: val(c.frame.Exposure), Error: &msg}); err != nil {
 			return err

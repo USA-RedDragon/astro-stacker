@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/mosaicplan"
 	"github.com/USA-RedDragon/astro-stacker/internal/mosaics"
 	"github.com/USA-RedDragon/astro-stacker/internal/mosaicstore"
@@ -98,11 +99,12 @@ func appFixtureOn(t *testing.T, db *gorm.DB) *gorm.DB {
 		{FrameID: 2, StackID: &sid4, Status: app.StackStatusAdded, Score: 0.5, Exposure: 7200},
 	}
 	gm := []app.GoalMeasurement{{Object: panel1, Filter: filterRed, Subs: 50, EffectiveHours: 4, SNR: 5, GainPerHourPct: 10}}
-	for _, v := range []any{&frames, &stacks, &sf, &gm} {
+	for _, v := range []any{&frames, &stacks, &sf} {
 		if err := db.Create(v).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
+	goalstest.Measurements(t, db, gm...)
 	if err := db.Create(&app.MosaicSeam{Project: markarian, Filter: filterHa, PanelA: 1, PanelB: 2, NoiseA: 1, NoiseB: 2, NoiseRatio: 2, Samples: 900}).Error; err != nil {
 		t.Fatal(err)
 	}

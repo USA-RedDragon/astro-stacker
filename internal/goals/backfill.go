@@ -54,7 +54,7 @@ func CountBackfill(ctx context.Context, db *gorm.DB, live BackfillLive) (Backfil
 		return out, err
 	}
 	var ms []app.GoalMeasurement
-	if err := db.WithContext(ctx).Select("object", "filter", "method_revision", "error").Find(&ms).Error; err != nil {
+	if err := CurrentMeasurements(db.WithContext(ctx)).Select("object", "filter", "method_revision", "error").Find(&ms).Error; err != nil {
 		return out, err
 	}
 	byKey := make(map[Key]app.GoalMeasurement, len(ms))

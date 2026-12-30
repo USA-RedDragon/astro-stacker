@@ -12,6 +12,7 @@ import (
 	"github.com/USA-RedDragon/astro-stacker/internal/catalog"
 	"github.com/USA-RedDragon/astro-stacker/internal/discover"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/halpha"
 	"github.com/USA-RedDragon/astro-stacker/internal/moon"
 	"github.com/USA-RedDragon/astro-stacker/internal/planning"
@@ -124,9 +125,7 @@ func pickFixtureOn(t *testing.T, db *gorm.DB) *discover.Service {
 	low := h("M 101", 1, 1)
 	low.Filter, low.LowConfidence = hydrogen, true
 	ms = append(ms, low)
-	if err := db.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, db, ms...)
 	id := 1000
 	for d, sm := range []struct {
 		obj string

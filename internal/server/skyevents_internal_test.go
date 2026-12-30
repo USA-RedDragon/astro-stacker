@@ -12,6 +12,7 @@ import (
 	"github.com/USA-RedDragon/astro-stacker/internal/bodies"
 	"github.com/USA-RedDragon/astro-stacker/internal/catalog"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/planning"
 	"github.com/USA-RedDragon/astro-stacker/internal/rigsource"
 	"github.com/USA-RedDragon/astro-stacker/internal/schedcmd"
@@ -68,9 +69,7 @@ func skyEventsEngineAt(t *testing.T, withWindows bool, now time.Time) skyEventsR
 		}
 	}
 	zp := 21.5
-	if err := appStore.DB().Create(&app.GoalMeasurement{Object: "M 45", Filter: "L", ZeroPoint: &zp, DepthSystem: goals.SystemGaiaG, ZeroPointStars: 40}).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, appStore.DB(), app.GoalMeasurement{Object: "M 45", Filter: "L", ZeroPoint: &zp, DepthSystem: goals.SystemGaiaG, ZeroPointStars: 40})
 	svc := newSkyEventsService(appStore, sched, cmds, now)
 	refreshFromPriorRun(t, svc, appStore, now)
 	applySkyEventRoutes(r.Group("/api/v1"), svc, nil)

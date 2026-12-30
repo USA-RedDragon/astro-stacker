@@ -315,6 +315,7 @@ type rows struct {
 	seasons   map[string]Season
 	lastBy    map[int]time.Time
 	meas      map[goals.Key]app.GoalMeasurement
+	prior     map[goals.Key]bool
 	stacks    map[goals.Key]bool
 	subs      map[goals.Key]int
 	prefs     map[string]Prefs
@@ -373,31 +374,15 @@ func loadRows(ctx context.Context, sched, appDB *gorm.DB, now time.Time) (*rows,
 		}
 	}
 	if appDB != nil {
-		var ms []app.GoalMeasurement
-		if err := appDB.WithContext(ctx).Find(&ms).Error; err != nil {
-			return nil, err
-		}
-		for _, m := range ms {
-			r.meas[goals.Key{Object: m.Object, Filter: m.Filter}] = m
-		}
 		hasStacks, err := tables.Has(ctx, appDB, "stacks")
 		if err != nil {
 			return nil, err
 		}
 		if hasStacks {
-			var st []struct{ Object, Filter string }
-			if err := appDB.WithContext(ctx).Table("stacks").Select("object, filter").Scan(&st).Error; err != nil {
+			if err := r.loadMasterProgress(ctx, appDB); err != nil {
 				return nil, err
 			}
-			for _, x := range st {
-				r.stacks[goals.Key{Object: x.Object, Filter: x.Filter}] = true
-			}
 		}
-		subs, err := goals.MeasurableSubs(ctx, appDB)
-		if err != nil {
-			return nil, err
-		}
-		r.subs = subs
 	}
 	if r.bodies, err = goals.LoadBodyInputs(ctx, appDB, sched, now, nil); err != nil {
 		slog.Warn("Could not load the moving-body targets for planning", "error", err)
@@ -409,6 +394,34 @@ func loadRows(ctx context.Context, sched, appDB *gorm.DB, now time.Time) (*rows,
 		return nil, err
 	}
 	return r, nil
+}
+
+func (r *rows) loadMasterProgress(ctx context.Context, appDB *gorm.DB) error {
+	var ms []app.GoalMeasurement
+	if err := goals.CurrentMeasurements(appDB.WithContext(ctx)).Find(&ms).Error; err != nil {
+		return err
+	}
+	for _, m := range ms {
+		r.meas[goals.Key{Object: m.Object, Filter: m.Filter}] = m
+	}
+	var prior []goals.Key
+	if err := appDB.WithContext(ctx).Model(&app.GoalMeasurement{}).Select("object", "filter").Where("error IS NULL OR was_measured = ?", true).Find(&prior).Error; err != nil {
+		return err
+	}
+	r.prior = make(map[goals.Key]bool, len(prior))
+	for _, k := range prior {
+		r.prior[k] = true
+	}
+	var stacks []app.Stack
+	if err := appDB.WithContext(ctx).Select("object", "filter", "subs").Where("subs > 0").Find(&stacks).Error; err != nil {
+		return err
+	}
+	r.subs = make(map[goals.Key]int, len(stacks))
+	for _, s := range stacks {
+		k := goals.Key{Object: s.Object, Filter: s.Filter}
+		r.stacks[k], r.subs[k] = true, s.Subs
+	}
+	return nil
 }
 
 type index struct {
@@ -518,7 +531,7 @@ func buildProject(pr projectRow, r *rows, x index, in Inputs) Project {
 	p.DitherEvery, p.FilterSwitchFrequency, p.FlatsHandling = pr.DitherEvery, pr.FilterSwitchFrequency, pr.FlatsHandling
 	p.SmartExposureOrder, p.MeridianWindow, p.UseCustomHorizon = intFlag(pr.SmartExposureOrder), pr.MeridianWindow, intFlag(pr.UseCustomHorizon)
 	p.HorizonOffset, p.MaximumAltitude = pr.HorizonOffset, pr.MaximumAltitude
-	env := targetEnv{oldExp: r.oldExp, meas: r.meas, stacks: r.stacks, subs: r.subs, grader: p.Grader, prefs: p.Completion, bodies: r.bodies}
+	env := targetEnv{oldExp: r.oldExp, meas: r.meas, prior: r.prior, stacks: r.stacks, subs: r.subs, grader: p.Grader, prefs: p.Completion, bodies: r.bodies}
 	for _, rule := range Rules() {
 		w, ok := x.weightsBy[pr.ID][rule.Name]
 		p.RuleWeights = append(p.RuleWeights, RuleWeight{Name: rule.Name, Weight: w, Missing: !ok})
@@ -607,6 +620,7 @@ func panelNumber(name string) int {
 type targetEnv struct {
 	oldExp map[int]float64
 	meas   map[goals.Key]app.GoalMeasurement
+	prior  map[goals.Key]bool
 	stacks map[goals.Key]bool
 	subs   map[goals.Key]int
 	grader bool
@@ -641,6 +655,10 @@ func (in Inputs) measurementFor(tr targetRow, filter string, env targetEnv) (app
 		if cand, ok := env.meas[k]; ok && (!found || betterMeasurement(cand, m)) {
 			m, found, key = cand, true, k
 		}
+	}
+	if found {
+		// Never pair a measured snapshot with a newer count or an alias's count.
+		subs = m.SubsTotal
 	}
 	return m, key, found, stacked, subs
 }
@@ -725,6 +743,11 @@ func (in Inputs) resolveGoal(tr targetRow, g *FilterGoal, env targetEnv, guid st
 			mp = &m
 		}
 		rd := goals.Ready(mp, g.Progress, subs)
+		if !found && subs >= goals.MinSubs && slices.ContainsFunc(in.objectsFor(tr), func(o string) bool {
+			return env.prior[goals.Key{Object: o, Filter: g.StackKey}]
+		}) {
+			rd.Open, rd.Reason = true, goals.ReasonMeasurementPending
+		}
 		g.Readiness = &rd
 		return goal.Kind
 	}
