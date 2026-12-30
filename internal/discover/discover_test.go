@@ -16,6 +16,7 @@ import (
 	"github.com/USA-RedDragon/astro-stacker/internal/discover"
 	"github.com/USA-RedDragon/astro-stacker/internal/frameheader"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/halpha"
 	"github.com/USA-RedDragon/astro-stacker/internal/mosaics"
 	"github.com/USA-RedDragon/astro-stacker/internal/rigsource"
@@ -333,10 +334,10 @@ func TestCompletionBuckets(t *testing.T) {
 	if p := garlicEntry(green).Progress; p == nil || p.Percent != nil || p.NotMeasured == "" || p.Enough {
 		t.Errorf("progress before any measurement %+v", p)
 	}
-	s.AppDB.Create(&[]app.GoalMeasurement{
+	goalstest.Measurements(t, s.AppDB, []app.GoalMeasurement{
 		{Object: garlicName, Filter: hydrogen, MethodRevision: goals.MethodRevision, Subs: 120, SNR: 12, GainPerHourPct: 3, EffectiveHours: 10},
 		{Object: garlicName, Filter: "O-III", MethodRevision: goals.MethodRevision, Subs: 60, SNR: 4, GainPerHourPct: 6, EffectiveHours: 5},
-	})
+	}...)
 	s.Invalidate()
 	green, _ = s.Catalogue(ctx, "green")
 	if e := garlicEntry(green); e.Status != discover.CompletionInProgress || e.Tally.Measured != 2 || !strings.Contains(e.Judged, "O-III least complete at 16% of its goal") {
@@ -354,6 +355,34 @@ func TestCompletionBuckets(t *testing.T) {
 	ov, _ := s.Overview(ctx)
 	if ov.Backfill.Measured != 2 || ov.Backfill.Current != 2 {
 		t.Errorf("backfill %+v", ov.Backfill)
+	}
+}
+
+func TestCatalogueTallyDoesNotCountSupersededMeasurements(t *testing.T) {
+	t.Parallel()
+	s := newService(t)
+	short := "not enough usable samples"
+	goalstest.Measurements(t, s.AppDB,
+		app.GoalMeasurement{Object: garlicName, Filter: hydrogen, Error: &short},
+		app.GoalMeasurement{Object: garlicName, Filter: oxygen, SNR: 7},
+	)
+	catalogue, err := s.Catalogue(t.Context(), "green")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tally := garlicEntry(catalogue).Tally; tally.Measured != 2 || tally.Short != 1 {
+		t.Fatalf("current measurements missing from catalogue tally: %+v", tally)
+	}
+	if err := s.AppDB.Model(&app.Stack{}).Where(&app.Stack{Object: garlicName}).UpdateColumn("master_revision", "replacement").Error; err != nil {
+		t.Fatal(err)
+	}
+	s.Invalidate()
+	catalogue, err = s.Catalogue(t.Context(), "green")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tally := garlicEntry(catalogue).Tally; tally.Filters != 2 || tally.Measured != 0 || tally.Short != 0 {
+		t.Fatalf("superseded measurements included in catalogue tally: %+v", tally)
 	}
 }
 

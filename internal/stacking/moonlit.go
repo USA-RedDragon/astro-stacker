@@ -382,6 +382,13 @@ func (p *Pipeline) restackWithout(ctx context.Context, id int) error {
 	}
 	defer p.release(stack.Object)
 	defer p.finished(stack.Object)
+	if err := p.db.WithContext(ctx).First(&stack, id).Error; err != nil {
+		return err
+	}
+	return p.rebuildMaster(ctx, &stack)
+}
+
+func (p *Pipeline) rebuildMaster(ctx context.Context, stack *app.Stack) error {
 	var left int64
 	if err := p.db.WithContext(ctx).Model(&app.StackFrame{}).
 		Where("stack_id = ? AND status = ? AND registered_key IS NOT NULL", stack.ID, app.StackStatusAdded).
@@ -392,13 +399,13 @@ func (p *Pipeline) restackWithout(ctx context.Context, id int) error {
 		// Everything it had was moonlit; the old master stays until
 		// something new comes.
 		slog.Warn("Every sub of a master was moonlit; keeping the old one", "object", stack.Object, "filter", stack.Filter)
-		return p.db.WithContext(ctx).Model(&stack).UpdateColumn("needs_rebuild", true).Error
+		return p.db.WithContext(ctx).Model(stack).UpdateColumn("needs_rebuild", true).Error
 	}
-	acc, err := p.rebuild(ctx, &stack)
+	acc, err := p.rebuild(ctx, stack)
 	if err != nil {
 		return err
 	}
 	stack.RebuiltAtSubs = acc.Subs
 	stack.NeedsRebuild = false
-	return p.publish(ctx, &stack, acc)
+	return p.publish(ctx, stack, acc)
 }

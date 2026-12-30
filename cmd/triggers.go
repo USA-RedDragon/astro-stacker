@@ -26,6 +26,8 @@ type kicks struct {
 	verdicts func()
 	// mosaics builds the mosaics, linear fits and comet masters due.
 	mosaics func()
+	// goalConsumers invalidates cached catalogue completion and measurements.
+	goalConsumers func()
 	// goalSwitch moves broadband goals with a zero point to depth.
 	goalSwitch func()
 	// adoption proposes mosaics for projects and loose lights.
@@ -74,7 +76,9 @@ func (k *kicks) onEvent(e events.Event) {
 		if k.goals != nil {
 			k.goals(e.Object, e.Filter)
 		}
-		call(k.mosaics, k.discoveries)
+		call(k.goalConsumers, k.mosaics, k.discoveries)
+	case events.TypeMasterInputs:
+		call(k.goalConsumers)
 	case events.TypeSubs:
 		call(k.moonKeep, k.subLength, k.verdicts, k.publicFrames)
 	case events.TypeFrames:
@@ -87,7 +91,7 @@ func (k *kicks) onEvent(e events.Event) {
 // onMeasured hears of each goal measurement saved.
 func (k *kicks) onMeasured(_, _ string) {
 	if k.ready.Load() {
-		call(k.goalSwitch)
+		call(k.goalConsumers, k.goalSwitch)
 	}
 }
 

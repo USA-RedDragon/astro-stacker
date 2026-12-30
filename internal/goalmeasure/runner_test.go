@@ -17,6 +17,7 @@ import (
 
 	"github.com/USA-RedDragon/astro-stacker/internal/frameheader"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/imagedata"
 	"github.com/USA-RedDragon/astro-stacker/internal/store/models/app"
 	"github.com/USA-RedDragon/astro-stacker/internal/trigger"
@@ -252,7 +253,7 @@ func TestPassMeasuresStacks(t *testing.T) {
 	if e.objects.gets != gets {
 		t.Fatalf("measured again without growth: %d reads", e.objects.gets-gets)
 	}
-	if err := e.db.Model(&st).Update("effective_seconds", st.EffectiveSeconds*1.25).Error; err != nil {
+	if err := e.db.Model(&st).UpdateColumns(map[string]any{"effective_seconds": st.EffectiveSeconds * 1.25, columnMasterRevision: "new-master"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Pass(ctx); err != nil {
@@ -413,51 +414,36 @@ func TestMeasureFailureIsRetriedLater(t *testing.T) {
 
 func TestNeedsMeasurement(t *testing.T) {
 	t.Parallel()
-	s := app.Stack{EffectiveSeconds: 3600}
-	m := &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1}
+	const stamp = "baseline"
+	s := app.Stack{ID: 1, Subs: 350, EffectiveSeconds: 3600, MasterRevision: stamp}
+	m := app.GoalMeasurement{StackID: s.ID, MasterRevision: stamp, MethodRevision: goals.MethodRevision, EffectiveHours: 1, SubsTotal: s.Subs}
 	insufficient := goals.ErrInsufficientData.Error()
-	cases := []struct {
-		name string
-		s    app.Stack
-		m    *app.GoalMeasurement
-		hash string
-		mask bool
-		want bool
+	for _, tc := range []struct {
+		name       string
+		modify     func(*app.Stack, *app.GoalMeasurement)
+		hash       string
+		mask, want bool
 	}{
-		{"none", s, nil, "", false, true},
-		{"current", s, m, "", true, false},
-		{"grew 10%", app.Stack{EffectiveSeconds: 3960}, m, "", true, false},
-		{"grew 20%", app.Stack{EffectiveSeconds: 4320}, m, "", true, true},
-		{"region", s, m, "abc", true, true},
-		{"revision", s, &app.GoalMeasurement{MethodRevision: goals.MethodRevision - 1, EffectiveHours: 1}, "", true, true},
-		{"no mask", s, m, "", false, true},
-		{"no mask, insufficient data", s, &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Error: new(string)}, "", false, false},
-		{"insufficient data, enough subs now", app.Stack{Subs: 8, EffectiveSeconds: 3700},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 7, Error: new(string)}, "", false, true},
-		{"insufficient data, enough subs after a rebuild with fewer hours", app.Stack{Subs: 11, EffectiveSeconds: 108},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 0.04, Subs: 6, Error: &insufficient}, "", false, true},
-		{"insufficient data, still short", app.Stack{Subs: 7, EffectiveSeconds: 108},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 0.04, Subs: 6, Error: &insufficient}, "", false, false},
-		{"two draw levels, a third now", app.Stack{Subs: 18, EffectiveSeconds: 3700},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 17, Levels: 2}, "", true, true},
-		{"two draw levels, still two", app.Stack{Subs: 17, EffectiveSeconds: 3700},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 16, Levels: 2}, "", true, false},
-		{"a third level but no new data", app.Stack{Subs: 18, EffectiveSeconds: 3600},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 16, Levels: 2}, "", true, false},
-		{"floor measured", app.Stack{Subs: 40, EffectiveSeconds: 3700},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 30, Levels: 3}, "", true, false},
-		{"unchanged but for rounding", app.Stack{Subs: 18, EffectiveSeconds: 60264},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 60264.0 / 3600, Subs: 17, Levels: 2}, "", true, false},
-		{"capped at max-subs", app.Stack{Subs: 18, EffectiveSeconds: 3700},
-			&app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, Subs: 16, Levels: 2}, "", true, false},
-	}
-	for _, c := range cases {
-		maxSubs := 200
-		if c.name == "capped at max-subs" {
-			maxSubs = 16
+		{name: "current", mask: true},
+		{name: "grew less than 20 percent", modify: func(s *app.Stack, _ *app.GoalMeasurement) {
+			s.Subs, s.EffectiveSeconds, s.MasterRevision = 576, 3960, "grew"
+		}, mask: true, want: true},
+		{name: "shrank", modify: func(s *app.Stack, _ *app.GoalMeasurement) {
+			s.Subs, s.EffectiveSeconds, s.MasterRevision = 340, 3500, "reduced"
+		}, mask: true, want: true},
+		{name: "recreated", modify: func(s *app.Stack, _ *app.GoalMeasurement) { s.ID++ }, mask: true, want: true},
+		{name: "legacy unbound row", modify: func(_ *app.Stack, m *app.GoalMeasurement) { m.MasterRevision = "" }, mask: true, want: true},
+		{name: "region", hash: "abc", mask: true, want: true},
+		{name: "method revision", modify: func(_ *app.Stack, m *app.GoalMeasurement) { m.MethodRevision-- }, mask: true, want: true},
+		{name: "no mask", want: true},
+		{name: "insufficient master is unchanged", modify: func(_ *app.Stack, m *app.GoalMeasurement) { m.Error = &insufficient }},
+	} {
+		st, measurement := s, m
+		if tc.modify != nil {
+			tc.modify(&st, &measurement)
 		}
-		if got := needsMeasurement(c.s, c.m, c.hash, c.mask, maxSubs); got != c.want {
-			t.Errorf("%s: %v", c.name, got)
+		if got := needsMeasurement(st, &measurement, tc.hash, tc.mask); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }
@@ -737,22 +723,22 @@ func TestParseXPTSV(t *testing.T) {
 func TestOldBroadbandMeasurementsAreRemeasuredForSky(t *testing.T) {
 	t.Parallel()
 	zp := 6.0
-	st := app.Stack{Filter: "Green", EffectiveSeconds: 3600}
-	m := &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, ZeroPoint: &zp, DepthSystem: goals.SystemGaiaG}
-	if !needsMeasurement(st, m, "", true, 0) {
+	st := app.Stack{Filter: "Green", EffectiveSeconds: 3600, MasterRevision: "master"}
+	m := &app.GoalMeasurement{MethodRevision: goals.MethodRevision, EffectiveHours: 1, ZeroPoint: &zp, DepthSystem: goals.SystemGaiaG, MasterRevision: st.MasterRevision}
+	if !needsMeasurement(st, m, "", true) {
 		t.Error("a broadband master without sky samples is not remeasured")
 	}
 	m.SkyRev = SkyRevision
-	if needsMeasurement(st, m, "", true, 0) {
+	if needsMeasurement(st, m, "", true) {
 		t.Error("remeasured after its sky samples")
 	}
 	m.SkyRev = 0
 	st.Filter = testFilter
-	if needsMeasurement(st, m, "", true, 0) {
+	if needsMeasurement(st, m, "", true) {
 		t.Error("a narrowband master was remeasured for sky")
 	}
 	st.Filter, m.ZeroPoint = "Green", nil
-	if needsMeasurement(st, m, "", true, 0) {
+	if needsMeasurement(st, m, "", true) {
 		t.Error("remeasured without a zero point")
 	}
 }
@@ -814,10 +800,8 @@ func TestRunPublishesWhileMeasurementWaits(t *testing.T) {
 	e := newEnv(t)
 	e.addGoalTables(t)
 	e.addStack(t, testObject, "O-III", 3)
-	if err := e.db.Create(&app.GoalMeasurement{Object: testObject, Filter: "Luminance", MethodRevision: goals.MethodRevision, Subs: 40,
-		SNR: 12, EffectiveHours: 3, GainPerHourPct: 9, MeasuredAt: time.Now().UTC()}).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, e.db, app.GoalMeasurement{Object: testObject, Filter: "Luminance", MethodRevision: goals.MethodRevision, Subs: 40,
+		SNR: 12, EffectiveHours: 3, GainPerHourPct: 9, MeasuredAt: time.Now().UTC()})
 	r := New(e.db, e.sched, e.objects, nil, Options{Interval: time.Hour, Publish: goals.PublishOn, Busy: func() bool { return true }})
 	r.poll, r.pubEvery = time.Millisecond, 5*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -927,10 +911,10 @@ func TestKickedMastersJumpTheQueue(t *testing.T) {
 	}
 	queue := []app.Stack{a, b, c}
 	urgent := []goals.Key{{Object: "C", Filter: testFilter}}
-	if got := names(r.withUrgent(ctx, queue, urgent, nil, map[int]bool{})); got != "C,A,B" {
+	if got := names(r.withUrgent(ctx, queue, urgent, nil, map[goals.Key]bool{})); got != "C,A,B" {
 		t.Errorf("queue %s", got)
 	}
-	if got := names(r.withUrgent(ctx, queue[:2], urgent, nil, map[int]bool{c.ID: true})); got != "A,B" {
+	if got := names(r.withUrgent(ctx, queue[:2], urgent, nil, map[goals.Key]bool{{Object: c.Object, Filter: c.Filter}: true})); got != "A,B" {
 		t.Errorf("a master already being measured is not sent again: %s", got)
 	}
 	if got := names(urgentFirst(queue, urgent)); got != "C,A,B" {

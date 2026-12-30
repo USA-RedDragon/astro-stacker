@@ -174,8 +174,13 @@ func (p *Pipeline) markOldRejection(ctx context.Context) {
 func (p *Pipeline) rebuild(ctx context.Context, stack *app.Stack) (acc *Accumulator, err error) {
 	// The mark is taken before the subs are read, so a sweep that takes a
 	// sub out while this runs leaves it set for the next rebuild.
-	if err := p.markRebuild(ctx, stack.ID, false); err != nil {
+	if err := p.db.WithContext(ctx).Model(&app.Stack{}).Where("id = ?", stack.ID).
+		UpdateColumns(map[string]any{"needs_rebuild": false, "goal_inputs_dirty": true}).Error; err != nil {
 		return nil, err
+	}
+	if !stack.GoalInputsDirty {
+		stack.GoalInputsDirty = true
+		p.goalInputsChanged(stack)
 	}
 	defer func() {
 		if err != nil {

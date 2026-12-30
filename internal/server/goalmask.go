@@ -97,7 +97,7 @@ func noMaskReason(c *gin.Context, di *middleware.DepInjection, object, filter st
 		return "there is no master for this object and filter yet", nil
 	}
 	var ms []app.GoalMeasurement
-	if err := db.Select("error", "measured_at").Where("object = ? AND filter = ?", object, filter).Limit(1).Find(&ms).Error; err != nil {
+	if err := goals.CurrentMeasurements(db).Select("error", "measured_at").Where("object = ? AND filter = ?", object, filter).Limit(1).Find(&ms).Error; err != nil {
 		return "", err
 	}
 	switch {
@@ -124,7 +124,7 @@ func findGoalMask(c *gin.Context, columns ...string) (app.GoalMask, bool, bool) 
 		return app.GoalMask{}, false, false
 	}
 	var gm app.GoalMask
-	q := di.AppStore.DB().WithContext(c.Request.Context())
+	q := goals.CurrentMasks(di.AppStore.DB().WithContext(c.Request.Context()))
 	if len(columns) > 0 {
 		q = q.Select(columns)
 	}

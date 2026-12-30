@@ -9,6 +9,7 @@ import (
 
 	"github.com/USA-RedDragon/astro-stacker/internal/discover"
 	"github.com/USA-RedDragon/astro-stacker/internal/goals"
+	"github.com/USA-RedDragon/astro-stacker/internal/goals/goalstest"
 	"github.com/USA-RedDragon/astro-stacker/internal/goalswitch"
 	"github.com/USA-RedDragon/astro-stacker/internal/planning"
 	"github.com/USA-RedDragon/astro-stacker/internal/schedcmd"
@@ -51,7 +52,7 @@ func fixture(t *testing.T) (sched, appDB *gorm.DB) {
 		}
 	}
 	appDB = open(t, "app")
-	if err := appDB.AutoMigrate(&app.GoalMeasurement{}, &app.Frame{}, &app.FrameTarget{}, &schedcmd.Record{}); err != nil {
+	if err := appDB.AutoMigrate(&app.Stack{}, &app.GoalMeasurement{}, &app.Frame{}, &app.FrameTarget{}, &schedcmd.Record{}); err != nil {
 		t.Fatal(err)
 	}
 	d := func(v float64) *float64 { return &v }
@@ -64,9 +65,7 @@ func fixture(t *testing.T) (sched, appDB *gorm.DB) {
 		{Object: "NGC 7000", Filter: lum, Subs: 40, Levels: 4, EffectiveHours: 3, NoiseA: 1, SNR: 6, Depth: d(24.0), ZeroPoint: d(22), MeasuredAt: at},
 		{Object: "M 51", Filter: lum, Subs: 40, Levels: 4, EffectiveHours: 3, NoiseA: 1, SNR: 6, Depth: d(24.0), ZeroPoint: d(22), MeasuredAt: at},
 	}
-	if err := appDB.Create(&ms).Error; err != nil {
-		t.Fatal(err)
-	}
+	goalstest.Measurements(t, appDB, ms...)
 	return sched, appDB
 }
 

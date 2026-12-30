@@ -170,7 +170,7 @@ func Lookup(ctx context.Context, appDB *gorm.DB, goalsByKey map[Key]Goal, keys [
 		}
 	}
 	var ms []app.GoalMeasurement
-	if err := appDB.WithContext(ctx).Where("object IN ? AND error IS NULL", objects).Find(&ms).Error; err != nil {
+	if err := CurrentMeasurements(appDB.WithContext(ctx)).Where("object IN ? AND error IS NULL", objects).Find(&ms).Error; err != nil {
 		return nil, err
 	}
 	want := make(map[Key]bool, len(keys))

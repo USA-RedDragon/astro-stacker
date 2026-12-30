@@ -491,7 +491,7 @@ func sexagesimal(v float64, signed bool) string {
 func (p *Pipeline) republishMasters(ctx context.Context) {
 	var stacks []app.Stack
 	if err := p.db.WithContext(ctx).
-		Where("state_key IS NOT NULL AND (master_version IS NULL OR master_version < ? OR object IN (?))", MasterVersion,
+		Where("state_key IS NOT NULL AND goal_inputs_dirty IS NOT TRUE AND (master_version IS NULL OR master_version < ? OR object IN (?))", MasterVersion,
 			p.db.Model(&app.TargetReference{}).Select("object").Where("wcs IS NULL")).
 		Order("object, filter").Find(&stacks).Error; err != nil {
 		slog.Warn("Could not find masters to republish", "error", err)
@@ -526,23 +526,34 @@ func (p *Pipeline) republishMasters(ctx context.Context) {
 		if !p.hold(s.Object) {
 			continue
 		}
-		err := func() error {
-			defer p.release(s.Object)
-			acc, err := p.loadState(ctx, s)
-			if err != nil {
-				return err
-			}
-			return p.publish(ctx, s, acc)
-		}()
+		changed, err := p.republishIfCurrent(ctx, *s)
 		if err != nil {
 			slog.Warn("Could not republish master", "object", s.Object, "filter", s.Filter, "error", err)
 			continue
 		}
-		done++
+		if changed {
+			done++
+		}
 	}
 	if len(stacks) > 0 {
 		slog.Info("Republished masters", "masters", done, "of", due, "unchanged", marked)
 	}
+}
+
+func (p *Pipeline) republishIfCurrent(ctx context.Context, candidate app.Stack) (bool, error) {
+	defer p.release(candidate.Object)
+	var current app.Stack
+	if err := p.db.WithContext(ctx).First(&current, candidate.ID).Error; err != nil {
+		return false, err
+	}
+	if current.GoalInputsDirty || current.NeedsRebuild || current.MasterRevision != candidate.MasterRevision {
+		return false, nil
+	}
+	acc, err := p.loadState(ctx, &current)
+	if err != nil {
+		return false, err
+	}
+	return true, p.publish(ctx, &current, acc)
 }
 
 // republishPlan is why a target's masters are written again: their

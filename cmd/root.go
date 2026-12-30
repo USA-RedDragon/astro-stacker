@@ -44,6 +44,7 @@ import (
 	"github.com/USA-RedDragon/astro-stacker/internal/sky"
 	"github.com/USA-RedDragon/astro-stacker/internal/skycutout"
 	"github.com/USA-RedDragon/astro-stacker/internal/skyevents"
+	"github.com/USA-RedDragon/astro-stacker/internal/stacking"
 	"github.com/USA-RedDragon/astro-stacker/internal/store"
 	"github.com/USA-RedDragon/astro-stacker/internal/sublength"
 	"github.com/USA-RedDragon/astro-stacker/internal/wake"
@@ -197,52 +198,38 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("failed to create public S3 client: %w", err)
 		}
 		signer = previewer.NewSigner(public, s3, cfg.S3.ProcessedBucket, time.Duration(cfg.Previews.URLTTLSeconds)*time.Second)
+		var p *stacking.Pipeline
 		if cfg.Stacking.Enabled {
-			p := newPipeline(cfg, s3, appStore, schedulerDBStore)
+			p = newPipeline(cfg, s3, appStore, schedulerDBStore)
 			p.Events = broker
 			p.DustTask = reg.Task(activity.KindDust, "Dust check")
 			p.Wake = newFrames
 			p.Horizons = hz
 			restacker = p
-			// Its own context: on shutdown it drains first, and is only
-			// cancelled if that takes too long.
-			stackCtx, cancelStack := context.WithCancel(context.Background())
-			stackDone := make(chan struct{})
-			go func() {
-				p.Run(stackCtx, time.Duration(cfg.Stacking.IntervalSeconds)*time.Second)
-				close(stackDone)
-			}()
-			drainStacker = func() {
-				limit := time.Duration(cfg.Stacking.DrainSeconds) * time.Second
-				slog.Info("Draining the stacker", "limit", limit)
-				p.Drain()
-				select {
-				case <-stackDone:
-					slog.Info("Stacker drained")
-				case <-time.After(limit):
-					slog.Warn("Stacker still busy; cancelling its work", "limit", limit)
-					cancelStack()
-					select {
-					case <-stackDone:
-					case <-time.After(30 * time.Second):
-					}
-				}
-				cancelStack()
-			}
 			stackBusy = p.Busy
 			kick.verdicts, kick.mosaics = p.KickVerdicts, p.KickMosaics
 			kick.adoption = mosaicPlans.Kick
 			go mosaicPlans.RunAdoptionEvery(indexCtx, time.Hour)
-			slog.Info("Stacker started", "min_score", cfg.Stacking.MinScore, "work_dir", cfg.Stacking.WorkDir, "ts_verdicts", cfg.Stacking.TSVerdicts)
 		}
 		if cfg.Goals.Enabled {
-			drainGoals, backfill, kick.goals, kick.goalsPublish = startGoals(cfg, s3, appStore, schedulerDBStore, mosaicPlans.SeasonBoosts, stackBusy, kick.onMeasured)
+			var r *goalmeasure.Runner
+			r, drainGoals = startGoals(cfg, s3, appStore, schedulerDBStore, mosaicPlans.SeasonBoosts, stackBusy, kick.onMeasured)
+			backfill, kick.goals, kick.goalsPublish = r.Live, r.Kick, r.KickPublish
+			if p != nil {
+				p.CommitMaster = r.MasterChange
+			}
+		}
+		if p != nil {
+			drainStacker = startPipeline(cfg, p)
 		}
 		nights = startDiscoveries(cfg, s3, appStore, schedulerDBStore, stackBusy, broker, reg.Task(activity.KindTNS, "TNS object list"))
 		kick.discoveries = nights.kick
 	}
 
 	disc, collabs := newDiscover(indexCtx, cfg, appStore, schedulerDBStore, backfill, mosaicPlans, reg.Task(activity.KindStarfront, "Starfront shared projects"))
+	if disc != nil {
+		kick.goalConsumers = disc.Invalidate
+	}
 	attachSubLengths(disc, subLengths)
 	previews := server.NewPreviewCache(nil, nil)
 	commands, monitor, obs := newScheduler(indexCtx, cfg, appStore, schedulerDBStore, broker, func(r schedcmd.Record) {
@@ -354,8 +341,37 @@ func afterScan(db *gorm.DB, broker *events.Broker, publish ...func(context.Conte
 	}
 }
 
+func startPipeline(cfg *config.Config, p *stacking.Pipeline) func() {
+	// Its own context: on shutdown it drains first, and is only
+	// cancelled if that takes too long.
+	stackCtx, cancelStack := context.WithCancel(context.Background())
+	stackDone := make(chan struct{})
+	go func() {
+		p.Run(stackCtx, time.Duration(cfg.Stacking.IntervalSeconds)*time.Second)
+		close(stackDone)
+	}()
+	slog.Info("Stacker started", "min_score", cfg.Stacking.MinScore, "work_dir", cfg.Stacking.WorkDir, "ts_verdicts", cfg.Stacking.TSVerdicts)
+	return func() {
+		limit := time.Duration(cfg.Stacking.DrainSeconds) * time.Second
+		slog.Info("Draining the stacker", "limit", limit)
+		p.Drain()
+		select {
+		case <-stackDone:
+			slog.Info("Stacker drained")
+		case <-time.After(limit):
+			slog.Warn("Stacker still busy; cancelling its work", "limit", limit)
+			cancelStack()
+			select {
+			case <-stackDone:
+			case <-time.After(30 * time.Second):
+			}
+		}
+		cancelStack()
+	}
+}
+
 func startGoals(cfg *config.Config, s3 *minio.Client, appStore, schedStore store.Store, boosts goals.SeasonBoostSource, busy func() bool,
-	measured func(object, filter string)) (func(), func() goals.BackfillLive, func(object, filter string), func()) {
+	measured func(object, filter string)) (*goalmeasure.Runner, func()) {
 	opts := withSite(goalOptions(cfg, boosts, busy), siteFunc(cfg, appStore))
 	opts.OnMeasured = measured
 	fetch := goalmeasure.VizierFetcher(nil, "")
@@ -371,14 +387,14 @@ func startGoals(cfg *config.Config, s3 *minio.Client, appStore, schedStore store
 	}()
 	slog.Info("Goal measurement started", "backstop_minutes", cfg.Goals.IntervalMinutes, "max_subs", cfg.Goals.MaxSubs, "publish", cfg.Goals.Publish,
 		"workers", cfg.Goals.Workers, "waits_for_stacking", busy != nil)
-	return func() {
+	return r, func() {
 		r.Drain()
 		select {
 		case <-done:
 		case <-time.After(30 * time.Second):
 			slog.Warn("Goal measurement still busy at shutdown")
 		}
-	}, r.Live, r.Kick, r.KickPublish
+	}
 }
 
 func startDepthSwitch(ctx context.Context, cfg *config.Config, appStore, schedStore store.Store, commands *schedcmd.Service, disc *discover.Service) func() {

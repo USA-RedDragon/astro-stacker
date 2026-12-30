@@ -22,8 +22,9 @@ const (
 	ColumnMinSubs   = "min_subs"
 	ColumnSubLimit  = "sub_limit"
 
-	ReasonNoMaster    = "no master yet"
-	ReasonNotMeasured = "not measured yet"
+	ReasonNoMaster           = "no master yet"
+	ReasonNotMeasured        = "not measured yet"
+	ReasonMeasurementPending = "waiting for the current master measurement"
 )
 
 type Readiness struct {
@@ -66,6 +67,21 @@ func HasReadinessColumns(ctx context.Context, sched *gorm.DB) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func publishedSubs(ctx context.Context, db *gorm.DB, objects []string) (map[Key]int, error) {
+	out := make(map[Key]int)
+	if len(objects) == 0 {
+		return out, nil
+	}
+	var stacks []app.Stack
+	if err := db.WithContext(ctx).Select("object", "filter", "subs").Where("object IN ? AND subs > 0", objects).Find(&stacks).Error; err != nil {
+		return nil, fmt.Errorf("load published stack counts: %w", err)
+	}
+	for _, s := range stacks {
+		out[Key{s.Object, s.Filter}] = s.Subs
+	}
+	return out, nil
 }
 
 func MeasurableSubs(ctx context.Context, appDB *gorm.DB) (map[Key]int, error) {

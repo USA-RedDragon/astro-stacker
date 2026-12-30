@@ -8,6 +8,13 @@ type GoalMeasurement struct {
 	Filter         string `gorm:"not null;uniqueIndex:idx_goal_measurement_object_filter"`
 	TargetGUID     string `gorm:"index"`
 	MethodRevision int
+	// StackID and MasterRevision identify the published master this result
+	// used. Old measurements with no revision are remeasured.
+	StackID        int
+	MasterRevision string
+	// WasMeasured retains successful readiness history through a later
+	// insufficient result, without treating the old metrics as current.
+	WasMeasured    bool `gorm:"default:false"`
 	Subs           int
 	Levels         int
 	EffectiveHours float64
@@ -41,26 +48,28 @@ type GoalMeasurement struct {
 }
 
 type GoalMask struct {
-	ID          int    `gorm:"primaryKey;autoIncrement"`
-	Object      string `gorm:"not null;uniqueIndex:idx_goal_mask_object_filter"`
-	Filter      string `gorm:"not null;uniqueIndex:idx_goal_mask_object_filter"`
-	Width       int
-	Height      int
-	Bin         int
-	FrameWidth  int
-	FrameHeight int
-	Source      string
-	NoiseMask   string
-	Sky         float64
-	BandLo      *float64
-	BandHi      *float64
-	Covered     int
-	Band        int
-	Stars       int
-	SkyPixels   int
-	Subs        int
-	Data        []byte
-	MeasuredAt  time.Time
+	ID             int    `gorm:"primaryKey;autoIncrement"`
+	Object         string `gorm:"not null;uniqueIndex:idx_goal_mask_object_filter"`
+	Filter         string `gorm:"not null;uniqueIndex:idx_goal_mask_object_filter"`
+	StackID        int
+	MasterRevision string
+	Width          int
+	Height         int
+	Bin            int
+	FrameWidth     int
+	FrameHeight    int
+	Source         string
+	NoiseMask      string
+	Sky            float64
+	BandLo         *float64
+	BandHi         *float64
+	Covered        int
+	Band           int
+	Stars          int
+	SkyPixels      int
+	Subs           int
+	Data           []byte
+	MeasuredAt     time.Time
 }
 
 type XPField struct {

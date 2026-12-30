@@ -30,21 +30,21 @@ import (
 )
 
 const (
-	GrowthRemeasure = 1.2
-	SkyRevision     = 1
-	failureBackoff  = 6 * time.Hour
-	idlePoll        = 15 * time.Second
-	publishEvery    = 10 * time.Minute
-	DefaultWorkers  = 3
+	SkyRevision    = 1
+	failureBackoff = 6 * time.Hour
+	idlePoll       = 2 * time.Second
+	publishEvery   = 10 * time.Minute
+	DefaultWorkers = 3
 	// MeasureQuiet and MeasureMaxWait debounce master updates into one
 	// measurement pass; PublishQuiet, PublishMaxWait and PublishMinGap
 	// debounce new measurements and master updates into one goal progress
-	// publish at most once a minute.
-	MeasureQuiet   = time.Minute
-	MeasureMaxWait = 5 * time.Minute
-	PublishQuiet   = 10 * time.Second
-	PublishMaxWait = time.Minute
-	PublishMinGap  = time.Minute
+	// publish. Keep the gaps short: measuring a large, actively growing
+	// master can already take most of the interval between its updates.
+	MeasureQuiet   = 2 * time.Second
+	MeasureMaxWait = 10 * time.Second
+	PublishQuiet   = time.Second
+	PublishMaxWait = 5 * time.Second
+	PublishMinGap  = 5 * time.Second
 	columnObject   = "object"
 	columnFilter   = "filter"
 )
@@ -103,12 +103,21 @@ type Runner struct {
 	drainOnce sync.Once
 
 	mu        sync.Mutex
-	failed    map[int]time.Time
+	failed    map[int]failedMaster
 	live      goals.BackfillLive
 	finished  []time.Time
-	urgent    []goals.Key
+	urgent    map[goals.Key]struct{}
+	active    map[goals.Key]context.CancelFunc
+	passMu    sync.Mutex
 	publishMu sync.Mutex
 }
+
+type failedMaster struct {
+	revision string
+	until    time.Time
+}
+
+var errSuperseded = errors.New("goal measurement master superseded")
 
 func New(db, sched *gorm.DB, objects ObjectGetter, stars StarFetcher, opts Options) *Runner {
 	if opts.Interval <= 0 {
@@ -125,8 +134,8 @@ func New(db, sched *gorm.DB, objects ObjectGetter, stars StarFetcher, opts Optio
 		now: func() time.Time { return time.Now().UTC() }, poll: idlePoll, pubEvery: publishEvery,
 		measure: &trigger.Debouncer{Quiet: MeasureQuiet, MaxWait: MeasureMaxWait},
 		pubKick: &trigger.Debouncer{Quiet: PublishQuiet, MaxWait: PublishMaxWait, MinGap: PublishMinGap},
-		drain:   make(chan struct{}), failed: map[int]time.Time{},
-		live: goals.BackfillLive{State: goals.BackfillIdle, Workers: opts.Workers}}
+		drain:   make(chan struct{}), failed: map[int]failedMaster{},
+		live: goals.BackfillLive{State: goals.BackfillIdle, Workers: opts.Workers}, active: make(map[goals.Key]context.CancelFunc)}
 }
 
 func (r *Runner) Live() goals.BackfillLive {
@@ -231,7 +240,10 @@ func (r *Runner) Kick(object, filter string) {
 		r.measure.Kick()
 	} else {
 		r.mu.Lock()
-		r.urgent = append(r.urgent, goals.Key{Object: object, Filter: filter})
+		if r.urgent == nil {
+			r.urgent = make(map[goals.Key]struct{})
+		}
+		r.urgent[goals.Key{Object: object, Filter: filter}] = struct{}{}
 		r.mu.Unlock()
 		r.measure.Kick(object + keySep + filter)
 	}
@@ -257,6 +269,11 @@ func keysOf(keys []string) []goals.Key {
 
 // Pass measures every master that is due, those of first ahead of the rest.
 func (r *Runner) Pass(ctx context.Context, first ...goals.Key) error {
+	if !r.passMu.TryLock() {
+		r.measure.Kick()
+		return nil
+	}
+	defer r.passMu.Unlock()
 	if err := r.refitStored(ctx); err != nil && ctx.Err() == nil {
 		slog.Warn("Could not refit stored goal measurements", "error", err)
 	}
@@ -286,7 +303,7 @@ func (r *Runner) Pass(ctx context.Context, first ...goals.Key) error {
 			}
 		})
 	}
-	sent := map[int]bool{}
+	sent := map[goals.Key]bool{}
 	for queue := todo; len(queue) > 0; {
 		if r.stopping(ctx) || r.waitIdle(ctx) != nil {
 			break
@@ -296,7 +313,7 @@ func (r *Runner) Pass(ctx context.Context, first ...goals.Key) error {
 		}
 		s := queue[0]
 		queue = queue[1:]
-		sent[s.ID] = true
+		sent[goals.Key{Object: s.Object, Filter: s.Filter}] = true
 		select {
 		case jobs <- s:
 		case <-ctx.Done():
@@ -317,15 +334,21 @@ func (r *Runner) Pass(ctx context.Context, first ...goals.Key) error {
 func (r *Runner) takeUrgent() []goals.Key {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := r.urgent
-	r.urgent = nil
+	if len(r.urgent) == 0 {
+		return nil
+	}
+	out := make([]goals.Key, 0, len(r.urgent))
+	for k := range r.urgent {
+		out = append(out, k)
+	}
+	clear(r.urgent)
 	return out
 }
 
 // withUrgent puts the masters of urgent that are due and not yet sent at
 // the front of queue, so a master updated during a long pass is measured
 // next instead of after the rest.
-func (r *Runner) withUrgent(ctx context.Context, queue []app.Stack, urgent []goals.Key, goalsByKey map[goals.Key]goals.Goal, sent map[int]bool) []app.Stack {
+func (r *Runner) withUrgent(ctx context.Context, queue []app.Stack, urgent []goals.Key, goalsByKey map[goals.Key]goals.Goal, sent map[goals.Key]bool) []app.Stack {
 	due, _, err := r.due(ctx, goalsByKey)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -335,18 +358,20 @@ func (r *Runner) withUrgent(ctx context.Context, queue []app.Stack, urgent []goa
 	}
 	var front []app.Stack
 	for _, s := range due {
-		if !sent[s.ID] && slices.Contains(urgent, goals.Key{Object: s.Object, Filter: s.Filter}) {
+		k := goals.Key{Object: s.Object, Filter: s.Filter}
+		if !sent[k] && slices.Contains(urgent, k) {
 			front = append(front, s)
 		}
 	}
 	if len(front) == 0 {
 		return queue
 	}
+	sort.SliceStable(front, func(i, j int) bool { return front[i].UpdatedAt.After(front[j].UpdatedAt) })
 	out := make([]app.Stack, 0, len(front)+len(queue))
 	out = append(out, front...)
 	added := len(front)
 	for _, s := range queue {
-		if slices.ContainsFunc(front, func(f app.Stack) bool { return f.ID == s.ID }) {
+		if slices.ContainsFunc(front, func(f app.Stack) bool { return f.Object == s.Object && f.Filter == s.Filter }) {
 			added--
 			continue
 		}
@@ -373,30 +398,48 @@ func urgentFirst(todo []app.Stack, first []goals.Key) []app.Stack {
 			rest = append(rest, s)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return append(out, rest...)
 }
 
-func (r *Runner) measureOne(ctx context.Context, s app.Stack, goalsByKey map[goals.Key]goals.Goal, guids map[string]string) {
+func (r *Runner) measureOne(ctx context.Context, queued app.Stack, goalsByKey map[goals.Key]goals.Goal, guids map[string]string) {
 	if r.stopping(ctx) {
 		return
 	}
+	key := goals.Key{Object: queued.Object, Filter: queued.Filter}
+	ctx, done := r.trackMeasurement(ctx, key)
+	defer done()
+	// A queued master can change multiple times while the worker is busy.
+	// Read its latest published revision before any image I/O.
+	var s app.Stack
+	err := r.db.WithContext(ctx).Where("object = ? AND filter = ? AND subs > 0 AND needs_rebuild IS NOT TRUE AND goal_inputs_dirty IS NOT TRUE", queued.Object, queued.Filter).Take(&s).Error
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) && ctx.Err() == nil {
+			slog.Warn("Could not reload master for goal measurement", "object", queued.Object, "filter", queued.Filter, "error", err)
+		}
+		return
+	}
 	r.mu.Lock()
-	until, failed := r.failed[s.ID]
+	failure, failed := r.failed[s.ID]
 	r.mu.Unlock()
-	if failed && r.now().Before(until) {
+	if failed && failure.revision == s.MasterRevision && r.now().Before(failure.until) {
 		return
 	}
 	var region []goals.Point
 	if g, ok := goalsByKey[goals.Key{Object: s.Object, Filter: s.Filter}]; ok {
 		region = g.Region
 	}
-	err := r.MeasureStack(ctx, s, region, guids[s.Object])
+	err = r.MeasureStack(ctx, s, region, guids[s.Object])
+	if errors.Is(err, errSuperseded) {
+		r.Kick(s.Object, s.Filter)
+		return
+	}
 	if err != nil && ctx.Err() != nil {
 		return
 	}
 	r.mu.Lock()
 	if err != nil {
-		r.failed[s.ID] = r.now().Add(failureBackoff)
+		r.failed[s.ID] = failedMaster{revision: s.MasterRevision, until: r.now().Add(failureBackoff)}
 	} else {
 		delete(r.failed, s.ID)
 	}
@@ -417,6 +460,19 @@ func (r *Runner) measureOne(ctx context.Context, s app.Stack, goalsByKey map[goa
 	}
 }
 
+func (r *Runner) trackMeasurement(ctx context.Context, key goals.Key) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	r.active[key] = cancel
+	r.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		r.mu.Lock()
+		delete(r.active, key)
+		r.mu.Unlock()
+	}
+}
+
 func (r *Runner) publish(ctx context.Context) {
 	if _, err := r.Publish(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("Publishing goal progress failed", "error", err)
@@ -427,6 +483,20 @@ func (r *Runner) Publish(ctx context.Context) (goals.PublishSummary, error) {
 	r.publishMu.Lock()
 	defer r.publishMu.Unlock()
 	return r.pub.Publish(ctx)
+}
+
+// MasterChange serializes a material master write with scheduler publication.
+func (r *Runner) MasterChange(ctx context.Context, object, filter string, change func() error) error {
+	return r.pub.MasterChange(ctx, object, filter, func() error {
+		r.mu.Lock()
+		for key, cancel := range r.active {
+			if key.Object == object && (filter == "" || key.Filter == filter) {
+				cancel()
+			}
+		}
+		r.mu.Unlock()
+		return change()
+	})
 }
 
 func (r *Runner) loadGoals(ctx context.Context) (map[goals.Key]goals.Goal, map[string]string, error) {
@@ -444,15 +514,11 @@ func (r *Runner) loadGoals(ctx context.Context) (map[goals.Key]goals.Goal, map[s
 	return gs, guids, nil
 }
 
-// needsMeasurement reports whether a master is due: never measured, measured
-// by an older method or region, short of subs before and enough now (even when
-// a rebuild left fewer effective hours), grown 20% in effective hours, or, while its
-// noise floor can't be measured yet, grown enough subs for another draw
-// level, so the floor and the plateau are measured as soon as there are
-// enough subs for them.
-func needsMeasurement(s app.Stack, m *app.GoalMeasurement, regionHash string, hasMask bool, maxSubs int) bool {
+func needsMeasurement(s app.Stack, m *app.GoalMeasurement, regionHash string, hasMask bool) bool {
 	switch {
 	case m == nil:
+		return true
+	case m.StackID != s.ID || m.MasterRevision == "" || m.MasterRevision != s.MasterRevision || m.SubsTotal != s.Subs:
 		return true
 	case m.MethodRevision != goals.MethodRevision:
 		return true
@@ -460,24 +526,10 @@ func needsMeasurement(s app.Stack, m *app.GoalMeasurement, regionHash string, ha
 		return true
 	case m.Error == nil && !hasMask:
 		return true
-	case m.EffectiveHours <= 0:
-		return s.EffectiveSeconds > 0
-	case m.Error != nil && *m.Error == goals.ErrInsufficientData.Error() && capSubs(s.Subs, maxSubs) >= goals.MinSubs && capSubs(s.Subs, maxSubs) > m.Subs:
-		return true
 	case m.SkyRev < SkyRevision && m.ZeroPoint != nil && m.DepthSystem != goals.SystemXPAB && skybright.Broadband(s.Filter):
 		return true
-	case !goals.FloorMeasurable(m.Levels) && s.EffectiveSeconds > m.EffectiveHours*3600+1 &&
-		len(goals.Levels(capSubs(s.Subs, maxSubs))) > len(goals.Levels(m.Subs)):
-		return true
 	}
-	return s.EffectiveSeconds >= GrowthRemeasure*m.EffectiveHours*3600
-}
-
-func capSubs(n, maxSubs int) int {
-	if maxSubs > 0 {
-		return min(n, maxSubs)
-	}
-	return n
+	return false
 }
 
 func remeasureTier(m *app.GoalMeasurement, regionHash string) int {
@@ -492,7 +544,7 @@ func remeasureTier(m *app.GoalMeasurement, regionHash string) int {
 
 func (r *Runner) due(ctx context.Context, goalsByKey map[goals.Key]goals.Goal) ([]app.Stack, int, error) {
 	var stacks []app.Stack
-	if err := r.db.WithContext(ctx).Where("subs > 0").Order("id").Find(&stacks).Error; err != nil {
+	if err := r.db.WithContext(ctx).Where("subs > 0 AND needs_rebuild IS NOT TRUE AND goal_inputs_dirty IS NOT TRUE").Order("id").Find(&stacks).Error; err != nil {
 		return nil, 0, fmt.Errorf("load stacks: %w", err)
 	}
 	var ms []app.GoalMeasurement
@@ -504,7 +556,7 @@ func (r *Runner) due(ctx context.Context, goalsByKey map[goals.Key]goals.Goal) (
 		byKey[goals.Key{Object: ms[i].Object, Filter: ms[i].Filter}] = &ms[i]
 	}
 	var maskKeys []goals.Key
-	if err := r.db.WithContext(ctx).Model(&app.GoalMask{}).Select(columnObject, columnFilter).Scan(&maskKeys).Error; err != nil {
+	if err := goals.CurrentMasks(r.db.WithContext(ctx)).Select(columnObject, columnFilter).Scan(&maskKeys).Error; err != nil {
 		return nil, 0, fmt.Errorf("load goal masks: %w", err)
 	}
 	masked := make(map[goals.Key]bool, len(maskKeys))
@@ -532,7 +584,7 @@ func (r *Runner) due(ctx context.Context, goalsByKey map[goals.Key]goals.Goal) (
 		k := goals.Key{Object: s.Object, Filter: s.Filter}
 		m := byKey[k]
 		hash := goals.RegionHash(goalsByKey[k].Region)
-		if !needsMeasurement(s, m, hash, masked[k], r.opts.MaxSubs) {
+		if !needsMeasurement(s, m, hash, masked[k]) {
 			continue
 		}
 		var at time.Time
@@ -599,10 +651,16 @@ func (r *Runner) loadSubs(ctx context.Context, stack app.Stack) ([]subRow, error
 }
 
 func (r *Runner) MeasureStack(ctx context.Context, stack app.Stack, region []goals.Point, guid string) error {
+	if stack.NeedsRebuild || stack.GoalInputsDirty {
+		return errSuperseded
+	}
 	start := time.Now()
 	rows, err := r.loadSubs(ctx, stack)
 	if err != nil {
 		return err
+	}
+	if len(rows) != stack.Subs {
+		return fmt.Errorf("master has %d published subs but %d measurable inputs", stack.Subs, len(rows))
 	}
 	seed := goals.Seed(stack.Object, stack.Filter)
 	pick := goals.Subset(len(rows), r.opts.MaxSubs, seed)
@@ -623,6 +681,7 @@ func (r *Runner) MeasureStack(ctx context.Context, stack app.Stack, region []goa
 	totalHours := stack.EffectiveSeconds / 3600
 	m := app.GoalMeasurement{
 		Object: stack.Object, Filter: stack.Filter, TargetGUID: guid, MethodRevision: goals.MethodRevision,
+		StackID: stack.ID, MasterRevision: stack.MasterRevision,
 		Subs: len(pick), SubsTotal: len(rows), EffectiveHours: totalHours, RegionHash: goals.RegionHash(region),
 		MeasuredAt: r.now(),
 	}
@@ -631,8 +690,11 @@ func (r *Runner) MeasureStack(ctx context.Context, stack app.Stack, region []goa
 		msg := goals.ErrInsufficientData.Error()
 		m.Error = &msg
 		m.Seconds = time.Since(start).Seconds()
+		if err := r.save(ctx, m, nil, nil); err != nil {
+			return err
+		}
 		slog.Info("Goal measurement", "object", stack.Object, columnFilter, stack.Filter, "subs", len(rows), "result", msg)
-		return r.save(ctx, m, nil)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -660,11 +722,11 @@ func (r *Runner) MeasureStack(ctx context.Context, stack app.Stack, region []goa
 		return err
 	}
 	r.depth(ctx, stack, res, &m)
-	if err := r.saveSkySamples(ctx, stack, m, used, skyRates); err != nil {
-		slog.Warn("Could not save sky samples", "object", stack.Object, columnFilter, stack.Filter, "error", err)
-	}
 	m.SkyRev = SkyRevision
 	m.Seconds = time.Since(start).Seconds()
+	if err := r.save(ctx, m, mask, skySamples(m, used, skyRates)); err != nil {
+		return err
+	}
 	args := []any{"object", stack.Object, columnFilter, stack.Filter, "subs", m.Subs, "subs_total", m.SubsTotal,
 		"hours", round(totalHours, 2), "snr", round(m.SNR, 2), "sigma_now", m.NoiseNow, "b", m.NoiseB,
 		"gain_per_hour_pct", round(m.GainPerHourPct, 2), "low_confidence", m.LowConfidence}
@@ -676,7 +738,7 @@ func (r *Runner) MeasureStack(ctx context.Context, stack app.Stack, region []goa
 	}
 	args = append(args, "duration", time.Since(start).Round(time.Second))
 	slog.Info("Goal measurement", args...)
-	return r.save(ctx, m, mask)
+	return nil
 }
 
 func finite(v float64) *float64 {
@@ -692,7 +754,8 @@ func maskRecord(stack app.Stack, res goals.Result, m app.GoalMeasurement) (*app.
 	if err != nil {
 		return nil, fmt.Errorf("compress goal mask: %w", err)
 	}
-	gm := &app.GoalMask{Object: stack.Object, Filter: stack.Filter, Width: res.BW, Height: res.BH, Bin: goals.NoiseBin,
+	gm := &app.GoalMask{Object: stack.Object, Filter: stack.Filter, StackID: m.StackID, MasterRevision: m.MasterRevision,
+		Width: res.BW, Height: res.BH, Bin: goals.NoiseBin,
 		FrameWidth: stack.Width, FrameHeight: stack.Height, Source: goals.NoiseMaskFaint, NoiseMask: res.NoiseMask,
 		Sky: res.Sky, BandLo: finite(res.BandLo), BandHi: finite(res.BandHi), Subs: m.Subs, Data: data, MeasuredAt: m.MeasuredAt}
 	if m.RegionHash != "" {
@@ -836,8 +899,8 @@ func (r *Runner) applyZeroPoint(res goals.Result, stack app.Stack, w goals.WCS, 
 	return true
 }
 
-func (r *Runner) saveSkySamples(ctx context.Context, stack app.Stack, m app.GoalMeasurement, rows []subRow, skyRates []float64) error {
-	if m.ZeroPoint == nil || m.DepthSystem != goals.SystemGaiaG || !skybright.Broadband(stack.Filter) {
+func skySamples(m app.GoalMeasurement, rows []subRow, skyRates []float64) []app.SkySample {
+	if m.ZeroPoint == nil || m.DepthSystem != goals.SystemGaiaG || !skybright.Broadband(m.Filter) {
 		return nil
 	}
 	var samples []app.SkySample
@@ -846,16 +909,10 @@ func (r *Runner) saveSkySamples(ctx context.Context, stack app.Stack, m app.Goal
 		if !ok || row.FrameID == 0 {
 			continue
 		}
-		samples = append(samples, app.SkySample{FrameID: row.FrameID, Object: stack.Object, Filter: stack.Filter, Night: row.Night, DateObs: row.DateObs,
+		samples = append(samples, app.SkySample{FrameID: row.FrameID, Object: m.Object, Filter: m.Filter, Night: row.Night, DateObs: row.DateObs,
 			SkyRate: skyRates[i], ZeroPoint: *m.ZeroPoint, PixelScale: m.PixelScale, SkyMag: mag, MeasuredAt: m.MeasuredAt})
 	}
-	if len(samples) == 0 {
-		return nil
-	}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "frame_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"object", "filter", "night", "date_obs", "sky_rate", "zero_point", "pixel_scale", "sky_mag", "measured_at"}),
-	}).Create(&samples).Error
+	return samples
 }
 
 func (r *Runner) refitStored(ctx context.Context) error {
@@ -882,8 +939,36 @@ func (r *Runner) refitStored(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) save(ctx context.Context, m app.GoalMeasurement, mask *app.GoalMask) error {
+func (r *Runner) save(ctx context.Context, m app.GoalMeasurement, mask *app.GoalMask, samples []app.SkySample) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current app.Stack
+		if tx.Name() == "sqlite" {
+			// SQLite has no SELECT FOR UPDATE. Reserve the write lock
+			// before reading the revision so it can't change before commit.
+			if err := tx.Model(&app.Stack{}).Where("id = ?", m.StackID).UpdateColumn("subs", gorm.Expr("subs")).Error; err != nil {
+				return err
+			}
+		}
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, m.StackID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errSuperseded
+		}
+		if err != nil {
+			return err
+		}
+		if current.Object != m.Object || current.Filter != m.Filter || current.Subs == 0 || current.Subs != m.SubsTotal ||
+			current.NeedsRebuild || current.GoalInputsDirty || m.MasterRevision == "" || m.MasterRevision != current.MasterRevision {
+			return errSuperseded
+		}
+		m.WasMeasured = m.Error == nil
+		if !m.WasMeasured {
+			var previous app.GoalMeasurement
+			err := tx.Select("error", "was_measured").Where("object = ? AND filter = ?", m.Object, m.Filter).Take(&previous).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			m.WasMeasured = err == nil && (previous.Error == nil || previous.WasMeasured)
+		}
 		upsert := clause.OnConflict{Columns: []clause.Column{{Name: columnObject}, {Name: columnFilter}}, UpdateAll: true}
 		if err := tx.Clauses(upsert).Create(&m).Error; err != nil {
 			return err
@@ -891,6 +976,15 @@ func (r *Runner) save(ctx context.Context, m app.GoalMeasurement, mask *app.Goal
 		if mask == nil {
 			return tx.Where(columnObject+" = ? AND "+columnFilter+" = ?", m.Object, m.Filter).Delete(&app.GoalMask{}).Error
 		}
-		return tx.Clauses(upsert).Create(mask).Error
+		if err := tx.Clauses(upsert).Create(mask).Error; err != nil {
+			return err
+		}
+		if len(samples) > 0 {
+			return tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "frame_id"}},
+				DoUpdates: clause.AssignmentColumns([]string{"object", "filter", "night", "date_obs", "sky_rate", "zero_point", "pixel_scale", "sky_mag", "measured_at"}),
+			}).Create(&samples).Error
+		}
+		return nil
 	})
 }
