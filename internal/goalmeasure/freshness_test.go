@@ -103,7 +103,7 @@ func TestSupersededMeasurementIsNotSaved(t *testing.T) {
 
 func assertObsoleteMeasurementNotSaved(t *testing.T, change map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	e := newEnv(t)
 	st := e.addStack(t, testObject, testFilter, 10)
@@ -114,7 +114,9 @@ func assertObsoleteMeasurementNotSaved(t *testing.T, change map[string]any) {
 	go func() { done <- r.Pass(ctx) }()
 	select {
 	case <-g.started:
-	case <-ctx.Done():
+	case err := <-done:
+		t.Fatalf("measurement finished before the blocked fetch: %v", err)
+	case <-time.After(10 * time.Second):
 		t.Fatal("measurement did not start")
 	}
 	if err := e.db.Model(&st).UpdateColumns(change).Error; err != nil {
@@ -149,7 +151,7 @@ func assertObsoleteMeasurementNotSaved(t *testing.T, change map[string]any) {
 
 func TestMasterCommitCancelsSupersededFetch(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	e := newEnv(t)
 	st := e.addStack(t, testObject, testFilter, 10)
@@ -160,7 +162,9 @@ func TestMasterCommitCancelsSupersededFetch(t *testing.T) {
 	go func() { done <- r.Pass(ctx) }()
 	select {
 	case <-g.started:
-	case <-ctx.Done():
+	case err := <-done:
+		t.Fatalf("measurement finished before the blocked fetch: %v", err)
+	case <-time.After(10 * time.Second):
 		t.Fatal("measurement did not reach the blocked fetch")
 	}
 	if err := r.MasterChange(ctx, st.Object, st.Filter, func() error {
@@ -173,7 +177,7 @@ func TestMasterCommitCancelsSupersededFetch(t *testing.T) {
 		if err != nil || e.objects.gets > 1 {
 			t.Fatalf("obsolete measurement did more work: fetched %d, error %v", e.objects.gets, err)
 		}
-	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
 		t.Fatal("superseded fetch was not cancelled by the master commit")
 	}
 }
