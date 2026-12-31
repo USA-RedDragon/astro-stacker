@@ -225,13 +225,13 @@ internal/horizonsurvey/camera.go	115	111
 internal/horizonsurvey/geom.go	63	63
 internal/horizonsurvey/manifest.go	46	34
 internal/horizonsurvey/night.go	288	285
-internal/horizonsurvey/nina.go	101	82
+internal/horizonsurvey/nina.go	101	81
 internal/horizonsurvey/phd2.go	152	113
 internal/horizonsurvey/plan.go	375	357
 internal/horizonsurvey/plot.go	107	12
 internal/horizonsurvey/runner.go	451	347
 internal/horizonsurvey/segment.go	96	94
-internal/horizonsurvey/sim/sim.go	267	240
+internal/horizonsurvey/sim/sim.go	267	241
 internal/horizonsurvey/skyline.go	119	113
 internal/imagedata/fits.go	62	51
 internal/imagedata/fitswrite.go	49	42
@@ -243,7 +243,7 @@ internal/indexer/recent.go	91	77
 internal/measure/measure.go	91	85
 internal/measure/photometry.go	84	82
 internal/memlimit/memlimit.go	15	7
-internal/memwatch/memwatch.go	58	49
+internal/memwatch/memwatch.go	58	44
 internal/moon/moon.go	44	43
 internal/moonkeep/altitude.go	155	148
 internal/moonkeep/beta.go	51	44
@@ -387,7 +387,7 @@ internal/sky/frame.go	40	40
 internal/sky/sky.go	92	91
 internal/sky/sunset.go	20	20
 internal/skybright/skybright.go	114	111
-internal/skycutout/render.go	158	147
+internal/skycutout/render.go	158	146
 internal/skycutout/s3tiles.go	10	0
 internal/skycutout/skycutout.go	207	181
 internal/skyevents/autoplan.go	110	89
@@ -440,10 +440,10 @@ internal/stacking/mosaicstars.go	191	175
 internal/stacking/nightref.go	329	68
 internal/stacking/nth.go	27	27
 internal/stacking/offtemp.go	45	42
-internal/stacking/outputs.go	185	132
+internal/stacking/outputs.go	185	133
 internal/stacking/pending.go	32	17
 internal/stacking/photometry.go	55	47
-internal/stacking/pipeline.go	510	253
+internal/stacking/pipeline.go	510	252
 internal/stacking/pointing.go	96	67
 internal/stacking/process.go	303	52
 internal/stacking/rebuild.go	332	309
@@ -492,7 +492,7 @@ internal/tnsmirror/csv.go	137	120
 internal/tnsmirror/fetch.go	110	80
 internal/tnsmirror/index.go	27	24
 internal/tnsmirror/mirror.go	209	171
-internal/trigger/trigger.go	81	79
+internal/trigger/trigger.go	81	80
 internal/tslink/tslink.go	179	156
 internal/tsmigration/tsmigration.go	13	11
 internal/vetting/alertsupport.go	53	50
