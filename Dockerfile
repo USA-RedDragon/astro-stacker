@@ -34,7 +34,7 @@ RUN make -j"$(nproc)" ARCH_FLAGS= SYSTEM_GSL=yes GSL_INC= GSL_LIB="-lgsl -lgslcb
 # Alpine (github.com/USA-RedDragon/dockers, images/siril). It's x86_64 only,
 # so this image is amd64 only. The base sets HOME and the XDG dirs to /tmp,
 # which the pod mounts writable over a read-only root filesystem.
-FROM ghcr.io/usa-reddragon/siril:1.4.6@sha256:70f465f0784c5d71a44dc87901c3b757ee922bf3cb8e5cec97e33dbf39acf18d
+FROM ghcr.io/usa-reddragon/siril:1.4.6@sha256:d3236d84b16c37df926a80483230e88c4968cae6b23c04be9390d950138e3976
 COPY --from=astrometry /out/runtime-deps /tmp/runtime-deps
 RUN apk upgrade --no-cache brotli-libs glib libcurl zlib && \
     apk add --no-cache $(cat /tmp/runtime-deps) python3 py3-numpy py3-onnxruntime && rm /tmp/runtime-deps
