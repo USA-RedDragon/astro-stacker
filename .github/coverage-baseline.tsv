@@ -229,9 +229,9 @@ internal/horizonsurvey/nina.go	101	81
 internal/horizonsurvey/phd2.go	152	113
 internal/horizonsurvey/plan.go	375	357
 internal/horizonsurvey/plot.go	107	12
-internal/horizonsurvey/runner.go	451	347
+internal/horizonsurvey/runner.go	451	346
 internal/horizonsurvey/segment.go	96	94
-internal/horizonsurvey/sim/sim.go	267	241
+internal/horizonsurvey/sim/sim.go	267	240
 internal/horizonsurvey/skyline.go	119	113
 internal/imagedata/fits.go	62	51
 internal/imagedata/fitswrite.go	49	42
@@ -243,7 +243,7 @@ internal/indexer/recent.go	91	77
 internal/measure/measure.go	91	85
 internal/measure/photometry.go	84	82
 internal/memlimit/memlimit.go	15	7
-internal/memwatch/memwatch.go	58	44
+internal/memwatch/memwatch.go	58	49
 internal/moon/moon.go	44	43
 internal/moonkeep/altitude.go	155	148
 internal/moonkeep/beta.go	51	44
@@ -288,7 +288,7 @@ internal/ninapath/ninapath.go	9	9
 internal/observatory/client.go	91	76
 internal/observatory/grader.go	112	98
 internal/observatory/horizon.go	58	44
-internal/observatory/loops.go	59	44
+internal/observatory/loops.go	59	45
 internal/observatory/monitor.go	207	178
 internal/observatory/transport.go	51	46
 internal/planning/completion.go	64	56
@@ -342,7 +342,7 @@ internal/schedcmd/queue.go	2	2
 internal/schedcmd/record.go	8	6
 internal/schedcmd/registry.go	27	25
 internal/schedcmd/schedglobal.go	53	48
-internal/schedcmd/service.go	234	203
+internal/schedcmd/service.go	234	205
 internal/schedcmd/settings.go	84	78
 internal/schedcmd/templates.go	30	28
 internal/schedcmd/window.go	58	53
@@ -492,7 +492,7 @@ internal/tnsmirror/csv.go	137	120
 internal/tnsmirror/fetch.go	110	80
 internal/tnsmirror/index.go	27	24
 internal/tnsmirror/mirror.go	209	171
-internal/trigger/trigger.go	81	80
+internal/trigger/trigger.go	81	79
 internal/tslink/tslink.go	179	156
 internal/tsmigration/tsmigration.go	13	11
 internal/vetting/alertsupport.go	53	50
