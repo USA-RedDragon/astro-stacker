@@ -1,7 +1,7 @@
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 astropy==6.1.7
-astropy-iers-data==0.2026.12.21.0.35.56
+astropy-iers-data==0.2026.12.28.0.32.20
 astroquery==0.4.7
 beautifulsoup4==4.15.0
 certifi==2026.11.20
@@ -31,7 +31,7 @@ packaging==26.4
 pandas==3.1.2
 pillow==13.0.0
 pycparser==3.12
-pycryptodome==4.8.0
+pycryptodome==4.8.1
 pyerfa==2.0.1.5
 pyparsing==3.3.4
 python-dateutil==2.9.0.post0
@@ -43,7 +43,7 @@ seaborn==0.13.2
 secretstorage==3.5.0
 six==1.17.0
 soupsieve==3.0.4
-tglc==0.8.1
+tglc==0.8.2
 threadpoolctl==3.8.0
 tqdm==4.70.2
 typing-extensions==4.16.0
